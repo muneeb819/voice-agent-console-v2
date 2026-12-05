@@ -31,8 +31,9 @@ All rules are **inbound**. Nothing below is open to `0.0.0.0/0` except the ALB o
 
 | Security group | Attached to | Port / proto | Source | Purpose |
 | --- | --- | --- | --- | --- |
-| `sg-mmavie-alb` | ALB | 443/tcp | Operator IPs (or 0.0.0.0/0 with WAF) | Console V2 (Phase 6) |
-| `sg-mmavie-app` | CPU host | 8000–8003/tcp | `sg-mmavie-app`, `sg-mmavie-alb` | Gateway 8000, Runtime 8001, Audio 8002, Registry 8003 (host ports in prod layout) |
+| `sg-mmavie-alb` | ALB | 443/tcp | Operator IPs (or 0.0.0.0/0 with WAF) | Dual-mode Console (ALB target → Console 3000) |
+| `sg-mmavie-app` | CPU host | 3000/tcp | `sg-mmavie-alb` only | Dual-mode Console (Next.js standalone) |
+| `sg-mmavie-app` | CPU host | 8000–8003/tcp | `sg-mmavie-app` only | Gateway 8000, Runtime 8001, Audio 8002, Registry 8003 (host ports in prod layout) |
 | `sg-mmavie-app` | CPU host | 5062/udp (SIP), 9092/tcp (AudioSocket) | **ViciBox private/public IP /32 only** | Telephony edge (Phase 7) |
 | `sg-mmavie-app` | CPU host | 20000–20999/udp | ViciBox IP /32 only | RTP media (2 ports per call, 25 calls per host) |
 | `sg-mmavie-gpu` | GPU host | 8100/tcp (speech), 8200/tcp (vLLM) | `sg-mmavie-app` only | Inference, reached only through the Gateway |
@@ -57,16 +58,17 @@ No role gets `*` on any service. KMS key policy allows only these roles to decry
 
 ## 4. Container images and how each service runs
 
-Images are built from this repo (`docker/service.Dockerfile`, `services/speech/Dockerfile`). Push to ECR repo names `mmavie/<service>`. Every service listens on container port 8000 and exposes `/healthz` (liveness) and `/readyz` (readiness; 503 until dependencies are up).
+Images are built from this repo (`docker/service.Dockerfile`, `services/speech/Dockerfile`, `console/Dockerfile`). Push to ECR repo names `mmavie/<service>`. Every Python service listens on container port 8000 and exposes `/healthz` (liveness) and `/readyz` (readiness; 503 until dependencies are up); the Console listens on container port 3000.
 
 | Service | Host | Image / command | Host port | GPU |
 | --- | --- | --- | --- | --- |
 | Speech Engine | GPU | `services/speech` target `api` | 8100 | yes (`--gpus all`) |
 | LLM Engine | GPU | `vllm/vllm-openai` pinned tag, see §6 | 8200 | yes |
 | Gateway | CPU | `SERVICE_DIR=services/gateway MODULE=mmavie_gateway` | 8000 | no |
-| Agent Runtime | CPU | `services/agent-runtime`, `mmavie_runtime` | 8001 | no |
+| Agent Runtime | CPU | `services/agent-runtime`, `mmavie_runtime`, `EXTRA_PIP="psycopg[binary]==3.2.3"` (1 worker, sticky calls) | 8001 | no |
 | Audio Engine | CPU | `services/audio-engine`, `mmavie_audio` (+ UDP 5062, 20000–20999; TCP 9092 from Phase 7) | 8002 | no |
 | Model Registry | CPU | `services/model-registry`, `mmavie_registry`, `EXTRA_PIP="psycopg[binary]==3.2.3"` | 8003 | no |
+| Console (dual-mode) | CPU | `console/Dockerfile` (`node server.js`, standalone) | 3000 (ALB target) | no |
 | Migrations | CPU (one-shot) | registry image, command `python db/migrate.py` | — | no |
 
 `services/llm-fake` is **dev/CI only** and refuses to start when `MMAVIE_ENVIRONMENT` is staging or prod.
@@ -79,13 +81,15 @@ Generate each as ≥ 40 random characters. Services refuse tokens shorter than 3
 
 | Secret name | Used by | Becomes env var |
 | --- | --- | --- |
-| `mmavie/dev/db/app` (username, password, host, dbname) | Registry, migrations, later Runtime/Console | `MMAVIE_DATABASE_URL` |
+| `mmavie/dev/db/app` (username, password, host, dbname) | Registry, Runtime recorder, migrations, Console users | `MMAVIE_DATABASE_URL` |
 | `mmavie/dev/gateway/inbound-tokens` | Gateway | `MMAVIE_SERVICE_TOKENS` = `console:<t1>,runtime:<t2>` |
 | `mmavie/dev/llm/api-key` | vLLM (`--api-key`) and Gateway | Gateway `LLM_UPSTREAM_TOKEN` |
 | `mmavie/dev/speech/api-keys` | Speech Engine and Gateway | Speech `SPEECH_API_KEYS=gateway:<t>`; Gateway `SPEECH_UPSTREAM_TOKEN` |
-| `mmavie/dev/runtime/inbound-tokens` | Agent Runtime | `MMAVIE_SERVICE_TOKENS` |
+| `mmavie/dev/runtime/inbound-tokens` | Agent Runtime | `MMAVIE_SERVICE_TOKENS` = `console:<t1>,audio:<t2>` |
+| `mmavie/dev/runtime/gateway-token` | Agent Runtime → Gateway | `MMAVIE_GATEWAY_TOKEN` (matches `runtime:<t2>` on Gateway) |
 | `mmavie/dev/audio/inbound-tokens` | Audio Engine | `MMAVIE_SERVICE_TOKENS` |
 | `mmavie/dev/registry/inbound-tokens` | Model Registry | `MMAVIE_SERVICE_TOKENS` |
+| `mmavie/dev/console/session-secret` | Console | `CONSOLE_SESSION_SECRET` (≥ 32 chars; signs HttpOnly session cookie) |
 | `mmavie/dev/speech/clone-token` | Speech + clone worker (Phase 5) | `SPEECH_CLONE_TOKEN` |
 
 A small entrypoint (or your ECS task definition `secrets:` block) reads these at start; values never go into images, user data or logs.
@@ -99,9 +103,10 @@ Common to every MMA-VIE service: `MMAVIE_ENVIRONMENT` (`dev` | `staging` | `prod
 | Service | Variables |
 | --- | --- |
 | Gateway | `MMAVIE_GATEWAY_ROUTES_FILE` (JSON route table; internal upstream URLs only), `MMAVIE_GATEWAY_PROBE_INTERVAL_S` (5), `MMAVIE_GATEWAY_UPSTREAM_TIMEOUT_S` (60), `LLM_UPSTREAM_TOKEN`, `SPEECH_UPSTREAM_TOKEN` |
-| Agent Runtime | `MMAVIE_GATEWAY_URL` (e.g. `http://10.40.x.x:8000`) |
+| Agent Runtime | `MMAVIE_GATEWAY_URL` (e.g. `http://10.40.x.x:8000`), `MMAVIE_GATEWAY_TOKEN`, `MMAVIE_DATABASE_URL`, `MMAVIE_MAX_ACTIVE_SESSIONS` (100) |
 | Audio Engine | `MMAVIE_SIP_PORT` (5062), `MMAVIE_AUDIOSOCKET_PORT` (9092), `MMAVIE_RTP_PORT_MIN`/`MAX` (20000/20999), `MMAVIE_PBX_ALLOWED_CIDRS` (ViciBox /32), `MMAVIE_MAX_CALLS` (25) |
 | Model Registry | `MMAVIE_DATABASE_URL` |
+| Console | `CONSOLE_SESSION_SECRET`, `MMAVIE_DATABASE_URL`, `MMAVIE_GATEWAY_URL`/`_TOKEN`, `MMAVIE_RUNTIME_URL`/`_TOKEN`, `MMAVIE_AUDIO_URL`/`_TOKEN`, `MMAVIE_REGISTRY_URL`/`_TOKEN`, `MMAVIE_SPEECH_URL`, `CONSOLE_V1_URL` (set when V1 handoff details arrive; see `console/.env.example`) |
 | Speech Engine | `SPEECH_BACKEND=real`, `SPEECH_API_KEYS`, `SPEECH_STT_MODEL=large-v3-turbo`, `SPEECH_STT_DEVICE=cuda`, `SPEECH_TTS_DEVICE=cuda`, `SPEECH_DATA_DIR=/data` (see `services/speech/.env.example`) |
 | vLLM | Model and flags are set in Phase 3. Starting point: `--model <registry-pinned model> --revision <hash> --api-key <secret> --enable-auto-tool-choice --tool-call-parser <per model> --gpu-memory-utilization 0.85 --max-model-len 16384 --port 8000` |
 

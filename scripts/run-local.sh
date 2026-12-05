@@ -31,7 +31,8 @@ case "${1:-start}" in
       MMAVIE_GATEWAY_ROUTES_FILE=config/gateway.routes.local.json \
       LLM_UPSTREAM_TOKEN=dev-gateway-to-llm SPEECH_UPSTREAM_TOKEN=dev-gateway-to-speech
     svc agent-runtime 8081 services/agent-runtime mmavie_runtime.main:app_factory MMAVIE_SERVICE_NAME=agent-runtime \
-      MMAVIE_SERVICE_TOKENS=console:dev-console-to-runtime MMAVIE_GATEWAY_URL=http://127.0.0.1:8080
+      MMAVIE_SERVICE_TOKENS=console:dev-console-to-runtime,audio:dev-audio-to-runtime \
+      MMAVIE_GATEWAY_URL=http://127.0.0.1:8080 MMAVIE_GATEWAY_TOKEN=dev-runtime-to-gateway
     svc audio-engine 8082 services/audio-engine mmavie_audio.main:app_factory MMAVIE_SERVICE_NAME=audio-engine \
       MMAVIE_SERVICE_TOKENS=console:dev-console-to-audio
     svc model-registry 8083 services/model-registry mmavie_registry.main:app_factory MMAVIE_SERVICE_NAME=model-registry \

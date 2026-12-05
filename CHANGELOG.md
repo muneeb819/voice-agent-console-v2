@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0 — Dual-mode Console entry + Phase 4 (part 2) conversation loop (2026-12-05)
+
+### Added
+- **Dual-mode Console (`console/`, Next.js 15 + TypeScript, ADR 0007):** email + password login (`/login`) always leads to Mode Selection (`/select-mode`) with **1st: Voice Agents Console** (V1 — visible as *Awaiting V1 details* until `CONSOLE_V1_URL` and V1 handoff details are supplied) and **2nd: Voice Agents Console - V2** (`/v2`, current deployment & files). Top-bar *Switch mode* returns to selection without signing out.
+- Console auth: V1-compatible `scrypt` password hashes (`N=16384, r=8, p=1`, min 15 chars), HS256 HttpOnly session cookie verified in middleware, per-IP+email login rate limiting, dummy-hash timing equalization, `allowed_modes` per user, fail-closed staging/prod config (refuses `dev-` tokens, default session secret and dev bootstrap login), login audit rows. Schema v2 migration `0002_console_users.sql` + CLI `scripts/create_console_user.py`.
+- Live V2 Console screens backed by real APIs: **Overview**, **Testing Simulator** (real runtime sessions/turns, quick probes for transfer gate and DNC, barge-in, verified facts, live `PolicyDecision` feed), **Contract Validators** (exact Pydantic errors from Agent Runtime), and **Infrastructure** (health/readiness latency, Gateway route health, Audio Engine ports, pinned models). Remaining Phase 6 studios show the phase that unblocks them.
+- **Agent Runtime conversation loop (`mmavie_runtime.conversation`):** per-call state machine connecting `PolicyEngine` to Gateway streamed chat completions — opening/on-request/before-transfer verbatim disclosures, stop/DNC short-circuit before any LLM call, wrap-up system nudge + fixed closing, streamed SSE tool-call reassembly (including fragmented arguments) with TTFT `LlmTurn` events, multi-round built-in tool execution, undeclared-tool blocking, sentence-by-sentence output filtering before TTS with safe fallback, and generation-counter barge-in cancellation of in-flight output. New endpoints: `POST /v1/sessions`, `GET /v1/sessions/{id}`, `POST /v1/sessions/{id}/turns`, `POST /v1/sessions/{id}/barge-in`.
+- `PostgresRecorder` (`mmavie_runtime.recorder`): persists `sessions`, ordered `session_events` and `audit_log` rows; enforces ADR 0004 immutability by rejecting changed inline specs under an existing `(agent_id, version)` or `(campaign_id, version)` with HTTP 409. Fails closed in staging/prod if persistence is unavailable.
+- Compose + `run-local.sh` + smoke + CI updates: `console` service on `127.0.0.1:3000`, runtime `MMAVIE_GATEWAY_TOKEN` wiring, 24-check smoke suite (22 without console), new `console` CI job (`npm test`, `typecheck`, `build`), Makefile `console-*` targets, Phase 4 progress report (`docs/phases/phase-4.md`).
+
+### Fixed
+- Runtime history windowing drops only the rebuilt system prompt — the first caller turn and wrap-up nudge are never truncated away.
+- `before_transfer` disclosures are queued before `call_ended(reason="transfer")` so event order matches call chronology.
+- Repeated policy-blocked tool calls (e.g. a model retrying `transfer_to_live_agent` with unchanged state) stop after the second identical blocked call and speak a safe recovery question instead of burning all tool rounds in silence; any newly verified fact clears the repeat guard so a newly authorized transfer proceeds.
+- `agent-runtime` `/readyz` reports gateway connection errors as not-ready instead of raising an unhandled exception.
+
 ## 0.3.0 — Phase 4 start: runtime policy engine (2026-11-22)
 
 ### Added

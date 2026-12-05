@@ -2,7 +2,7 @@
 PY ?= python3
 DB ?= postgresql://postgres@127.0.0.1:5432/mmavie
 
-.PHONY: install lint test test-speech up down smoke local local-stop migrate
+.PHONY: install lint test test-speech console-install console-test console-dev up down smoke local local-stop migrate
 
 install:            ## install shared kit + dev tools into the current environment
 	$(PY) -m pip install -e packages/mmavie-common "psycopg[binary]==3.2.3" pytest anyio ruff numpy soundfile soxr huggingface_hub
@@ -16,6 +16,15 @@ test:               ## unit + contract tests (set MMAVIE_TEST_DATABASE_URL for D
 
 test-speech:
 	cd services/speech && $(PY) -m pytest -q
+
+console-install:
+	cd console && npm ci --no-audit --no-fund
+
+console-test:       ## console unit tests + TypeScript typecheck
+	cd console && npm test && npm run typecheck
+
+console-dev:        ## dual-mode Console on 0.0.0.0:3000 (proxies /api/* to local V2 services)
+	cd console && npm run dev
 
 up:                 ## full dev stack in Docker (CPU, fake models)
 	docker compose up -d --build

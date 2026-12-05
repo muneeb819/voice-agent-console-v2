@@ -72,13 +72,17 @@ services:
 
   agent-runtime:
     <<: *service
-    build: { <<: *build, args: { SERVICE_DIR: services/agent-runtime, MODULE: mmavie_runtime } }
+    build: { <<: *build, args: { SERVICE_DIR: services/agent-runtime, MODULE: mmavie_runtime, EXTRA_PIP: "psycopg[binary]==3.2.3" } }
     environment:
       MMAVIE_SERVICE_NAME: agent-runtime
-      MMAVIE_SERVICE_TOKENS: console:dev-console-to-runtime
+      MMAVIE_SERVICE_TOKENS: console:dev-console-to-runtime,audio:dev-audio-to-runtime
       MMAVIE_GATEWAY_URL: http://gateway:8000
+      MMAVIE_GATEWAY_TOKEN: dev-runtime-to-gateway
+      MMAVIE_DATABASE_URL: postgresql://mmavie:dev-postgres-password@postgres:5432/mmavie
     ports: ["127.0.0.1:8081:8000"]
-    depends_on: [gateway]
+    depends_on:
+      gateway: { condition: service_started }
+      migrate: { condition: service_completed_successfully }
 
   audio-engine:
     <<: *service
@@ -98,6 +102,26 @@ services:
       MMAVIE_DATABASE_URL: postgresql://mmavie:dev-postgres-password@postgres:5432/mmavie
     ports: ["127.0.0.1:8083:8000"]
     depends_on: { migrate: { condition: service_completed_successfully } }
+
+  console:
+    build: { context: console }
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      MMAVIE_ENVIRONMENT: dev
+      MMAVIE_DATABASE_URL: postgresql://mmavie:dev-postgres-password@postgres:5432/mmavie
+      MMAVIE_GATEWAY_URL: http://gateway:8000
+      MMAVIE_RUNTIME_URL: http://agent-runtime:8000
+      MMAVIE_AUDIO_URL: http://audio-engine:8000
+      MMAVIE_REGISTRY_URL: http://model-registry:8000
+      MMAVIE_SPEECH_URL: http://speech:8000
+      # Option 1 ("Voice Agents Console") stays pending until V1 details are supplied.
+      CONSOLE_V1_URL: ${CONSOLE_V1_URL:-}
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      gateway: { condition: service_started }
+      agent-runtime: { condition: service_started }
 
   prometheus:
     image: prom/prometheus:v2.55.1
