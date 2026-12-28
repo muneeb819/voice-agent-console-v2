@@ -113,7 +113,7 @@ class Runtime:
 
         try:
             if wait_forever:
-                async with gate._sem:  # background jobs queue behind interactive traffic without timing out
+                async with gate.hold():  # background jobs queue behind interactive traffic without timing out
                     result = await run()
             else:
                 async with gate:

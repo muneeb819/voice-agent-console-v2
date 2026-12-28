@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import html as html_lib
 import json
 import logging
@@ -16,7 +17,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field, field_validator
 
 from app import formats
-from app.audio import AudioError, FORMAT_MIME, StreamEncoder, decode_file, encode_audio
+from app.audio import FORMAT_MIME, AudioError, StreamEncoder, decode_file, encode_audio
 from app.auth import Principal, require_auth
 from app.engines.base import Busy
 from app.voices import CloneDisabled
@@ -48,16 +49,19 @@ def rt(request: Request):
 async def save_upload(upload: UploadFile, dest: Path, max_bytes: int) -> None:
     size = 0
     dest.parent.mkdir(parents=True, exist_ok=True)
+    f = dest.open("wb")
     try:
-        with dest.open("wb") as f:
-            while chunk := await upload.read(1 << 20):
-                size += len(chunk)
-                if size > max_bytes:
-                    raise HTTPException(413, f"Upload exceeds {max_bytes // (1 << 20)} MB limit")
-                f.write(chunk)
+        while chunk := await upload.read(1 << 20):
+            size += len(chunk)
+            if size > max_bytes:
+                raise HTTPException(413, f"Upload exceeds {max_bytes // (1 << 20)} MB limit")
+            # Disk writes must not block the event loop serving live streams.
+            await asyncio.to_thread(f.write, chunk)
     except BaseException:
+        f.close()
         dest.unlink(missing_ok=True)
         raise
+    f.close()
     if size == 0:
         dest.unlink(missing_ok=True)
         raise HTTPException(400, "Empty upload")
@@ -80,6 +84,20 @@ def _lang(request: Request, language: str | None) -> str | None:
         return rt(request).settings.stt_language
     return None if language == "auto" else language
 
+
+def _has_valid_api_key(request: Request, authenticator) -> bool:
+    """True when the request presents a configured API key.
+
+    Delegates to the app's own Authenticator (constant-work hash compare,
+    both ``name:secret`` and bare-secret key formats) instead of re-parsing
+    SPEECH_API_KEYS here; also returns False when auth is disabled so the
+    dashboard cannot rely on it in that mode.
+    """
+    presented = request.headers.get("authorization", "").removeprefix("Bearer ").strip() \
+        or request.headers.get("x-api-key", "").strip()
+    if not presented or authenticator.disabled:
+        return False
+    return authenticator.verify(presented) is not None
 
 # ------------------------------------------------------------------ health & discovery
 @router.get("/", include_in_schema=False)
@@ -107,7 +125,10 @@ async def root_status(request: Request):
         ],
     }
     accept = (request.headers.get("accept") or "").lower()
-    if "text/html" in accept:
+    # The HTML dashboard advertises engine/voice inventory; in
+    # staging/prod only authenticated callers may see it (JSON status stays
+    # public for load-balancer probes, like /healthz).
+    if "text/html" in accept and (not r.settings.is_production_like or _has_valid_api_key(request, r.auth)):
         voices_pills = "".join(
             f'<span style="display:inline-block;padding:3px 9px;border-radius:999px;background:#132030;border:1px solid #243b55;font-size:12px;margin:3px">{v}</span>'
             for v in map(html_lib.escape, stock[:28])
@@ -175,7 +196,12 @@ async def readyz(request: Request):
 
 
 @router.get("/metrics", include_in_schema=False)
-async def metrics_endpoint():
+async def metrics_endpoint(request: Request):
+    token = rt(request).settings.metrics_token
+    if token:
+        presented = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+        if not hmac.compare_digest(presented.encode(), token.encode()):
+            raise HTTPException(401, "invalid or missing metrics token")
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 

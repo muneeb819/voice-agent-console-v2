@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="SPEECH_", env_file=".env", extra="ignore")
 
     backend: str = "real"  # real | fake (fake = CPU test doubles, never use in production)
+    environment: str = "dev"  # dev | test | staging | prod (staging/prod fail closed, see validate_for_start)
+    metrics_token: str = ""  # optional bearer token required for GET /metrics
     data_dir: Path = Path("/data")
     log_level: str = "INFO"
     cors_origins: str = ""  # comma-separated explicit browser origins; empty disables CORS
@@ -63,7 +65,7 @@ class Settings(BaseSettings):
     retention_hours: int = 24
 
     @model_validator(mode="after")
-    def _check(self) -> "Settings":
+    def _check(self) -> Settings:
         for name in ("rate_limit_per_min", "max_ws_per_key", "ws_handshake_per_min", "max_upload_mb", "max_audio_seconds", "sync_max_seconds", "max_tts_chars", "stt_concurrency", "tts_concurrency", "job_workers", "job_queue_max", "live_max_utterance_s", "live_idle_timeout_s"):
             if getattr(self, name) < 1:
                 raise ValueError(f"SPEECH_{name.upper()} must be positive")
@@ -71,13 +73,41 @@ class Settings(BaseSettings):
             raise ValueError("Invalid gate timeout or live endpoint interval")
         if self.backend not in {"real", "fake"}:
             raise ValueError("SPEECH_BACKEND must be real or fake")
+        if self.environment not in {"dev", "test", "staging", "prod"}:
+            raise ValueError("SPEECH_ENVIRONMENT must be dev, test, staging or prod")
         if self.clone_url and not self.clone_token:
             raise ValueError("SPEECH_CLONE_TOKEN is required when SPEECH_CLONE_URL is set")
         return self
 
+    @property
+    def is_production_like(self) -> bool:
+        return self.environment in ("staging", "prod")
+
     def validate_for_start(self) -> None:
+        if self.environment not in ("dev", "test", "staging", "prod"):
+            raise RuntimeError("SPEECH_ENVIRONMENT must be dev, test, staging or prod")
         if not self.auth_disabled and not self.api_keys.strip():
             raise RuntimeError("Set SPEECH_API_KEYS (or SPEECH_AUTH_DISABLED=true for local development only)")
+        if self.is_production_like:
+            # Parity with mmavie-common: a speech deployment must never serve
+            # fake transcripts, run unauthenticated, or accept dev secrets.
+            if self.auth_disabled:
+                raise RuntimeError("SPEECH_AUTH_DISABLED is not allowed in staging/prod")
+            if self.backend != "real":
+                raise RuntimeError("SPEECH_BACKEND=fake is not allowed in staging/prod")
+            secrets: list[str] = []
+            for raw in (x.strip() for x in self.api_keys.split(",") if x.strip()):
+                _, sep, secret = raw.partition(":")
+                secrets.append((secret if sep else raw).strip())
+            weak = [s for s in secrets if s.startswith("dev-") or len(s) < 32]
+            if weak or not secrets:
+                raise RuntimeError(
+                    "SPEECH_API_KEYS in staging/prod must be non-dev secrets of at least 32 characters"
+                )
+            if "*" in [o.strip() for o in self.cors_origins.split(",") if o.strip()]:
+                raise RuntimeError("SPEECH_CORS_ORIGINS must not contain '*' in staging/prod")
+            if self.metrics_token and (self.metrics_token.startswith("dev-") or len(self.metrics_token) < 32):
+                raise RuntimeError("SPEECH_METRICS_TOKEN must be a non-dev secret (>= 32 characters) in staging/prod")
 
 
 @lru_cache

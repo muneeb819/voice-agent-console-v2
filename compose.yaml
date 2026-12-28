@@ -33,7 +33,7 @@ services:
 
   migrate:
     <<: *service
-    build: { <<: *build, args: { SERVICE_DIR: services/model-registry, MODULE: mmavie_registry, EXTRA_PIP: "psycopg[binary]==3.2.3" } }
+    build: { <<: *build, args: { SERVICE_DIR: services/model-registry, MODULE: mmavie_registry, EXTRA_PIP: "psycopg[binary,pool]==3.2.3" } }
     restart: "no"
     command: ["python", "db/migrate.py"]
     environment:
@@ -47,6 +47,18 @@ services:
       MMAVIE_SERVICE_NAME: llm-fake
       MMAVIE_SERVICE_TOKENS: gateway:dev-gateway-to-llm
       MMAVIE_FAKE_TOKEN_DELAY_MS: "20"
+
+  # Real Claude LLM (profile-gated; needs a key):  ANTHROPIC_API_KEY=sk-... docker compose --profile claude up -d llm-claude
+  # then point the Gateway at config/gateway.routes.claude.json (LLM_CLAUDE_TOKEN must match the token below).
+  llm-Muse:
+    <<: *service
+    profiles: ["claude"]
+    build: { <<: *build, args: { SERVICE_DIR: services/llm-claude, MODULE: mmavie_llm_claude } }
+    environment:
+      MMAVIE_SERVICE_NAME: llm-Muse
+      MMAVIE_SERVICE_TOKENS: gateway:${LLM_CLAUDE_TOKEN:-dev-gateway-to-Muse}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      MMAVIE_ANTHROPIC_MODEL: ${LLM_MODEL:-claude-haiku-4-5}
 
   speech:
     build: { context: services/speech, target: dev }
@@ -72,13 +84,17 @@ services:
 
   agent-runtime:
     <<: *service
-    build: { <<: *build, args: { SERVICE_DIR: services/agent-runtime, MODULE: mmavie_runtime } }
+    build: { <<: *build, args: { SERVICE_DIR: services/agent-runtime, MODULE: mmavie_runtime, EXTRA_PIP: "psycopg[binary,pool]==3.2.3" } }
     environment:
       MMAVIE_SERVICE_NAME: agent-runtime
-      MMAVIE_SERVICE_TOKENS: console:dev-console-to-runtime
+      MMAVIE_SERVICE_TOKENS: console:dev-console-to-runtime,audio:dev-audio-to-runtime
       MMAVIE_GATEWAY_URL: http://gateway:8000
+      MMAVIE_GATEWAY_TOKEN: dev-runtime-to-gateway
+      MMAVIE_DATABASE_URL: postgresql://mmavie:dev-postgres-password@postgres:5432/mmavie
     ports: ["127.0.0.1:8081:8000"]
-    depends_on: [gateway]
+    depends_on:
+      gateway: { condition: service_started }
+      migrate: { condition: service_completed_successfully }
 
   audio-engine:
     <<: *service
@@ -91,13 +107,33 @@ services:
 
   model-registry:
     <<: *service
-    build: { <<: *build, args: { SERVICE_DIR: services/model-registry, MODULE: mmavie_registry, EXTRA_PIP: "psycopg[binary]==3.2.3" } }
+    build: { <<: *build, args: { SERVICE_DIR: services/model-registry, MODULE: mmavie_registry, EXTRA_PIP: "psycopg[binary,pool]==3.2.3" } }
     environment:
       MMAVIE_SERVICE_NAME: model-registry
       MMAVIE_SERVICE_TOKENS: console:dev-console-to-registry
       MMAVIE_DATABASE_URL: postgresql://mmavie:dev-postgres-password@postgres:5432/mmavie
     ports: ["127.0.0.1:8083:8000"]
     depends_on: { migrate: { condition: service_completed_successfully } }
+
+  console:
+    build: { context: console }
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      MMAVIE_ENVIRONMENT: dev
+      MMAVIE_DATABASE_URL: postgresql://mmavie:dev-postgres-password@postgres:5432/mmavie
+      MMAVIE_GATEWAY_URL: http://gateway:8000
+      MMAVIE_RUNTIME_URL: http://agent-runtime:8000
+      MMAVIE_AUDIO_URL: http://audio-engine:8000
+      MMAVIE_REGISTRY_URL: http://model-registry:8000
+      MMAVIE_SPEECH_URL: http://speech:8000
+      # Option 1 ("Voice Agents Console") stays pending until V1 details are supplied.
+      CONSOLE_V1_URL: ${CONSOLE_V1_URL:-}
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      gateway: { condition: service_started }
+      agent-runtime: { condition: service_started }
 
   prometheus:
     image: prom/prometheus:v2.55.1

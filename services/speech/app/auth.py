@@ -48,9 +48,21 @@ class Authenticator:
                 found = name
         return Principal(found) if found else None
 
+    def _evict_stale(self, buckets: dict, now: float) -> None:
+        """Drop buckets idle for >5 min so dicts cannot grow without bound.
+
+        Keys here are authenticated key_ids (bounded by the number of
+        configured keys), but bound the footprint anyway: stale entries
+        carry no security value once refilled tokens cap at the limit.
+        """
+        stale = [k for k, (tokens, last) in buckets.items() if now - last > 300]
+        for k in stale:
+            del buckets[k]
+
     def check_rate(self, p: Principal) -> bool:
         tokens, last = self._buckets[p.key_id]
         now = time.monotonic()
+        self._evict_stale(self._buckets, now)
         tokens = min(float(self._rate), tokens + (now - last) * self._rate / 60.0)
         if tokens < 1:
             self._buckets[p.key_id] = (tokens, now)
@@ -61,6 +73,7 @@ class Authenticator:
     def check_ws_rate(self, p: Principal) -> bool:
         tokens, last = self._ws_buckets.get(p.key_id, (float(self._ws_rate), time.monotonic()))
         now = time.monotonic()
+        self._evict_stale(self._ws_buckets, now)
         tokens = min(float(self._ws_rate), tokens + (now - last) * self._ws_rate / 60.0)
         allowed = tokens >= 1
         self._ws_buckets[p.key_id] = (tokens - 1 if allowed else tokens, now)
@@ -72,6 +85,7 @@ class Authenticator:
             p.key_id, (self._handshake_rate, time.monotonic())
         )
         now = time.monotonic()
+        self._evict_stale(self._handshake_buckets, now)
         tokens = min(self._handshake_rate, tokens + (now - last) * self._handshake_rate / 60.0)
         allowed = tokens >= 1
         self._handshake_buckets[p.key_id] = (tokens - 1 if allowed else tokens, now)

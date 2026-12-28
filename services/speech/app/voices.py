@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import shutil
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -31,6 +32,7 @@ class VoiceStore:
     def __init__(self, root: Path):
         self.root = root
         self.audit = root.parent / "clone_audit.jsonl"
+        self._audit_lock = threading.Lock()
 
     def _dir(self, vid: str) -> Path:
         if not VOICE_ID.match(vid):
@@ -96,7 +98,8 @@ class VoiceStore:
         self._log("voice_deleted", owner, vid)
 
     def _log(self, event: str, owner: str, vid: str, chars: int | None = None) -> None:
-        with self.audit.open("a") as f:
+        # Synthesis audits can race on concurrent threads; keep lines whole.
+        with self._audit_lock, self.audit.open("a") as f:
             f.write(
                 json.dumps({"ts": time.time(), "event": event, "owner": owner, "voice": vid, "chars": chars})
                 + "\n"

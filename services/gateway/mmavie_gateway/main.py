@@ -21,6 +21,7 @@ import httpx
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from prometheus_client import Counter, Gauge
+from pydantic import Field
 
 from mmavie_common.app import CheckResult, create_service_app
 from mmavie_common.auth import make_auth_dependency
@@ -35,9 +36,9 @@ log = logging.getLogger("mmavie.gateway")
 class Settings(ServiceSettings):
     service_name: str = "gateway"
     gateway_routes_file: Path = Path("config/gateway.routes.json")
-    gateway_probe_interval_s: float = 5.0
-    gateway_upstream_timeout_s: float = 60.0
-    gateway_connect_timeout_s: float = 2.0
+    gateway_probe_interval_s: float = Field(default=5.0, gt=0, le=3600)
+    gateway_upstream_timeout_s: float = Field(default=60.0, gt=0, le=3600)
+    gateway_connect_timeout_s: float = Field(default=2.0, gt=0, le=120)
 
 
 @dataclass
@@ -46,9 +47,39 @@ class UpstreamState:
     healthy: bool = False
     detail: str = "not probed yet"
     sem: asyncio.Semaphore = field(init=False)
+    _in_flight: int = field(default=0, init=False, repr=False)
 
     def __post_init__(self):
         self.sem = asyncio.Semaphore(self.up.max_concurrency)
+
+    @property
+    def in_flight(self) -> int:
+        """Slots currently held through try_acquire (never reads semaphore internals)."""
+        return self._in_flight
+
+    async def try_acquire(self) -> bool:
+        """Take a slot without ever blocking. Returns False when full.
+
+        The check and the counter increment happen with no await between
+        them, so in a single event loop two concurrent coroutines cannot
+        both take the last slot (the old locked()-then-acquire() shape
+        could block forever once the slot was taken by a racing task).
+        The semaphore is kept in sync for compatibility with older tests
+        that probe ``sem.locked()``.
+        """
+        if self._in_flight >= self.up.max_concurrency or self.sem.locked():
+            return False
+        self._in_flight += 1
+        await self.sem.acquire()
+        return True
+
+    def release_acquired(self) -> None:
+        if self._in_flight > 0:
+            self._in_flight -= 1
+        try:
+            self.sem.release()
+        except ValueError:  # semaphore already at full value (double release guard)
+            self._in_flight = max(0, self._in_flight)
 
     def headers(self) -> dict[str, str]:
         if not self.up.token_env:
@@ -63,18 +94,34 @@ class RouteState:
         self.upstreams = [UpstreamState(u) for u in route.upstreams]
         self._rr = itertools.count()
 
-    def candidates(self) -> list[UpstreamState]:
-        """Healthy upstreams in round-robin order, then unhealthy ones as a last resort."""
+    def candidates(self, *, include_unhealthy: bool = False) -> list[UpstreamState]:
+        """Upstreams in round-robin order.
+
+        Unhealthy replicas are excluded by default: falling through to one
+        costs a full connect timeout per request and delays failover. Callers
+        may retry once with ``include_unhealthy=True`` when no healthy replica
+        exists at all (probes may be stale; a request is the ground truth) —
+        never when a healthy replica was merely busy, which is load shedding.
+        """
         n = len(self.upstreams)
         start = next(self._rr) % n
         ordered = self.upstreams[start:] + self.upstreams[:start]
-        return [u for u in ordered if u.healthy] + [u for u in ordered if not u.healthy]
+        healthy = [u for u in ordered if u.healthy]
+        if healthy or not include_unhealthy:
+            return healthy
+        return ordered
 
 
 def load_routes(path: Path) -> RouteTable:
     if not path.is_file():
-        raise ConfigError(f"Gateway route file not found: {path}")
-    return RouteTable.model_validate(json.loads(path.read_text()))
+        raise ConfigError(
+            f"Gateway route file not found: {path} "
+            "(set MMAVIE_GATEWAY_ROUTES_FILE, e.g. config/gateway.routes.dev.json)"
+        )
+    try:
+        return RouteTable.model_validate(json.loads(path.read_text()))
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise ConfigError(f"Invalid gateway route file {path}: {exc}") from exc
 
 
 def build_app(settings: Settings | None = None, *, routes: RouteTable | None = None,
@@ -138,7 +185,7 @@ def build_app(settings: Settings | None = None, *, routes: RouteTable | None = N
     @app.get("/v1/routes/health")
     async def route_health(_: str = Depends(auth)):
         return {a: [{"url": u.up.url, "healthy": u.healthy, "detail": u.detail,
-                     "in_flight": u.up.max_concurrency - u.sem._value} for u in s.upstreams]
+                     "in_flight": u.in_flight} for u in s.upstreams]
                 for a, s in states.items()}
 
     async def forward_http(request: Request, state: RouteState, path: str, upstream_body: dict,
@@ -147,52 +194,58 @@ def build_app(settings: Settings | None = None, *, routes: RouteTable | None = N
         alias = state.route.alias
         client: httpx.AsyncClient = request.app.state.http
         last_error = "no upstream available"
-        all_busy = True
-        for us in state.candidates():
-            if us.sem.locked():
+        # Two passes max: healthy replicas first; only if none is healthy do we
+        # try the unhealthy ones (probes can be stale, and a 60s stall per dead
+        # replica per request is worse than one desperation attempt). When a
+        # healthy replica was merely busy, shedding (503) is the correct answer.
+        for attempt_pass in (False, True):
+            candidates = state.candidates(include_unhealthy=attempt_pass)
+            if not candidates:
                 continue
-            all_busy = False
-            await us.sem.acquire()
-            try:
-                req = client.build_request("POST", f"{us.up.url}{path}", json=upstream_body,
-                                           headers={**us.headers(), "x-request-id": request.headers.get("x-request-id", ""),
-                                                    "x-mmavie-caller": caller})
-                resp = await client.send(req, stream=True)
-            except httpx.HTTPError as exc:
-                us.sem.release()
-                us.healthy, us.detail = False, f"{type(exc).__name__} on request"
-                failovers.labels(alias).inc()
-                last_error = f"{type(exc).__name__}"
-                continue
-            if resp.status_code >= 500:
-                await resp.aclose()
-                us.sem.release()
-                failovers.labels(alias).inc()
-                last_error = f"upstream status {resp.status_code}"
-                continue
-            media_type = resp.headers.get("content-type", "application/octet-stream")
-            if not stream:
+            any_busy = False
+            for us in candidates:
+                if not await us.try_acquire():
+                    any_busy = True
+                    continue
                 try:
-                    content = await resp.aread()
-                finally:
+                    req = client.build_request("POST", f"{us.up.url}{path}", json=upstream_body,
+                                               headers={**us.headers(), "x-request-id": request.headers.get("x-request-id", ""),
+                                                        "x-mmavie-caller": caller})
+                    resp = await client.send(req, stream=True)
+                except httpx.HTTPError as exc:
+                    us.release_acquired()
+                    us.healthy, us.detail = False, f"{type(exc).__name__} on request"
+                    failovers.labels(alias).inc()
+                    last_error = f"{type(exc).__name__}"
+                    continue
+                if resp.status_code >= 500:
                     await resp.aclose()
-                    us.sem.release()
-                return Response(content, status_code=resp.status_code, media_type=media_type)
+                    us.release_acquired()
+                    failovers.labels(alias).inc()
+                    last_error = f"upstream status {resp.status_code}"
+                    continue
+                media_type = resp.headers.get("content-type", "application/octet-stream")
+                if not stream:
+                    try:
+                        content = await resp.aread()
+                    finally:
+                        await resp.aclose()
+                        us.release_acquired()
+                    return Response(content, status_code=resp.status_code, media_type=media_type)
 
-            async def relay(resp=resp, us=us):
-                try:
-                    async for chunk in resp.aiter_raw():
-                        yield chunk
-                finally:
-                    await resp.aclose()
-                    us.sem.release()
+                async def relay(resp=resp, us=us):
+                    try:
+                        async for chunk in resp.aiter_raw():
+                            yield chunk
+                    finally:
+                        await resp.aclose()
+                        us.release_acquired()
 
-            return StreamingResponse(relay(), status_code=resp.status_code, media_type=media_type)
-
-        if all_busy:
-            shed.labels(alias).inc()
-            return JSONResponse({"detail": f"all upstreams for '{alias}' are at capacity"}, status_code=503,
-                                headers={"Retry-After": "1"})
+                return StreamingResponse(relay(), status_code=resp.status_code, media_type=media_type)
+            if any_busy:
+                shed.labels(alias).inc()
+                return JSONResponse({"detail": f"all upstreams for '{alias}' are at capacity"}, status_code=503,
+                                    headers={"Retry-After": "1"})
         raise HTTPException(502, f"all upstreams for '{alias}' failed: {last_error}")
 
     @app.post("/v1/chat/completions")

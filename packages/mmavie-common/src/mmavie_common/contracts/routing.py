@@ -26,15 +26,32 @@ class Upstream(BaseModel):
         p = urlparse(url)
         if p.scheme not in ("http", "https") or not p.hostname:
             raise ValueError("upstream url must be http(s)://host[:port]")
-        host = p.hostname
+        if p.username or p.password or p.fragment:
+            raise ValueError("upstream url must not contain userinfo or a fragment")
+        host = p.hostname.lower()
+        # Well-known cloud metadata names must never be routable, whatever the
+        # suffix rules below say (.internal is otherwise an allowed zone).
+        if host in ("metadata.google.internal", "metadata.google", "instance-data"):
+            raise ValueError(f"upstream host '{host}' is a cloud metadata endpoint; refusing to route to it")
         try:
             ip = ipaddress.ip_address(host)
         except ValueError:
             ip = None
         if ip is not None:
-            if not (ip.is_private or ip.is_loopback):
-                raise ValueError(f"upstream {host} is a public address; only internal upstreams are allowed")
-        elif "." in host and not host.endswith((".internal", ".local", ".svc", ".mmavie")):
+            # is_private alone is not enough: in CPython it also covers
+            # link-local (169.254.0.0/16 — the cloud metadata range!) and
+            # other special registries. Allow only RFC1918 private + loopback.
+            allowed = ip.is_loopback or (
+                ip.is_private and not ip.is_link_local and not ip.is_multicast
+                and not ip.is_reserved and not ip.is_unspecified
+            )
+            if not allowed:
+                raise ValueError(
+                    f"upstream {host} is not a private/loopback address; only internal upstreams are allowed"
+                )
+        elif host.endswith(".local"):
+            raise ValueError(f"upstream host '{host}' is an mDNS name; use a service name or a private IP")
+        elif "." in host and not host.endswith((".internal", ".svc", ".mmavie")):
             # Hostnames: single-label service names (compose/ECS) or internal DNS zones only.
             raise ValueError(
                 f"upstream host '{host}' is not an internal name (use a service name, *.internal or a private IP)"

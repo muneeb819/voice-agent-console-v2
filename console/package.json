@@ -1,0 +1,31 @@
+{
+  "name": "@mmavie/console",
+  "version": "0.4.0",
+  "private": true,
+  "description": "Dual-mode Voice Agents Console (V1 selector + V2 MMA-VIE workspace)",
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "scripts": {
+    "dev": "next dev --hostname 0.0.0.0 --port 3000",
+    "build": "next build",
+    "start": "next start --hostname 0.0.0.0 --port 3000",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "jose": "5.10.0",
+    "next": "15.5.9",
+    "pg": "8.16.3",
+    "react": "19.1.1",
+    "react-dom": "19.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.15.3",
+    "@types/pg": "8.15.5",
+    "@types/react": "19.1.9",
+    "@types/react-dom": "19.1.7",
+    "tsx": "4.20.3",
+    "typescript": "5.8.3"
+  }
+}

@@ -1,0 +1,10 @@
+Copyright (c) 2026 MMA Digital Labs. All rights reserved.
+
+This repository and its contents are proprietary and confidential. No part of
+this codebase may be copied, modified, distributed, sublicensed, or used for
+any purpose without the prior written permission of MMA Digital Labs.
+
+Third-party components remain under their own licences (see
+services/speech/THIRD_PARTY_NOTICES.md and config/model-catalog.json for the
+model licences, several of which still require verification before any
+production use).

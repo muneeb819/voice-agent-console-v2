@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from typing import Callable, Iterator, Protocol
+from collections.abc import Callable, Iterator
+from contextlib import asynccontextmanager
+from typing import Protocol
 
 import numpy as np
 
@@ -47,11 +49,11 @@ class Gate:
     def busy(self) -> bool:
         return self._sem.locked()
 
-    async def __aenter__(self) -> "Gate":
+    async def __aenter__(self) -> Gate:
         self.waiting += 1
         try:
             await asyncio.wait_for(self._sem.acquire(), self._timeout)
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise Busy() from exc
         finally:
             self.waiting -= 1
@@ -59,6 +61,23 @@ class Gate:
 
     async def __aexit__(self, *exc) -> None:
         self._sem.release()
+
+    @asynccontextmanager
+    async def hold(self):
+        """Acquire without the wait timeout (background jobs behind live traffic).
+
+        Prefer this over touching ``gate._sem`` directly: it keeps the
+        waiting-counter and release pairing in one place.
+        """
+        self.waiting += 1
+        try:
+            await self._sem.acquire()
+        finally:
+            self.waiting -= 1
+        try:
+            yield
+        finally:
+            self._sem.release()
 
 
 _DONE = object()

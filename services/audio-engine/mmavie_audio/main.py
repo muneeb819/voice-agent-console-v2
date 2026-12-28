@@ -7,6 +7,8 @@ so infrastructure (ports, security groups) can be built against it now.
 """
 from __future__ import annotations
 
+import ipaddress
+
 from fastapi import Depends
 from pydantic import Field, model_validator
 
@@ -28,6 +30,18 @@ class Settings(ServiceSettings):
     def _ports(self) -> Settings:
         if self.rtp_port_max - self.rtp_port_min + 1 < 2 * self.max_calls:
             raise ValueError("RTP port range must hold at least 2 ports per concurrent call")
+        # The PBX allowlist is a security boundary for the future media path:
+        # a typo'd CIDR must fail at startup, not silently widen/narrow access.
+        cidrs = [c.strip() for c in self.pbx_allowed_cidrs.split(",") if c.strip()]
+        if not cidrs:
+            raise ValueError("MMAVIE_PBX_ALLOWED_CIDRS must list at least one CIDR")
+        for c in cidrs:
+            try:
+                net = ipaddress.ip_network(c)
+            except ValueError as exc:
+                raise ValueError(f"invalid CIDR '{c}' in MMAVIE_PBX_ALLOWED_CIDRS") from exc
+            if net.prefixlen == 0:
+                raise ValueError(f"CIDR '{c}' allows the entire address space; refusing to configure it")
         return self
 
 

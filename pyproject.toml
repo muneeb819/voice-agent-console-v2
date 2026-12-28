@@ -5,6 +5,7 @@ pythonpath = [
   "packages/mmavie-common/src",
   "services/gateway",
   "services/llm-fake",
+  "services/llm-claude",
   "services/agent-runtime",
   "services/audio-engine",
   "services/model-registry",
@@ -13,6 +14,7 @@ testpaths = [
   "packages/mmavie-common/tests",
   "services/gateway/tests",
   "services/llm-fake/tests",
+  "services/llm-claude/tests",
   "services/agent-runtime/tests",
   "services/audio-engine/tests",
   "services/model-registry/tests",
@@ -34,4 +36,4 @@ ignore = ["S101", "S603", "B008", "UP007"]
 "**/tests/**" = ["S105", "S106", "S108"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["mmavie_common", "mmavie_gateway", "mmavie_llm_fake", "mmavie_runtime", "mmavie_audio", "mmavie_registry"]
+known-first-party = ["mmavie_common", "mmavie_gateway", "mmavie_llm_fake", "mmavie_llm_claude", "mmavie_runtime", "mmavie_audio", "mmavie_registry"]

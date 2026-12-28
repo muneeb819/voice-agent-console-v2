@@ -16,3 +16,9 @@ def test_info_and_health():
         assert c.get("/readyz").status_code == 200
         info = c.get("/v1/info", headers={"Authorization": "Bearer dev-console"}).json()
         assert info["pbx_allowed_cidrs"] == ["10.0.5.10/32", "10.0.5.11/32"] and info["media_enabled"] is False
+
+
+@pytest.mark.parametrize("cidrs", ["not-a-cidr", "10.0.0.0/33", "0.0.0.0/0", "::/0", ""])
+def test_invalid_pbx_cidrs_rejected(cidrs):
+    with pytest.raises(ValidationError):
+        Settings(environment="test", service_tokens="c:dev-x", pbx_allowed_cidrs=cidrs)

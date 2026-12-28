@@ -170,3 +170,33 @@ def test_dnc_disposition_cannot_be_overwritten():
 def test_numbers_in_spoken_and_digit_forms(text, expected):
     from mmavie_runtime.policy import numbers_in
     assert numbers_in(text) == expected
+
+
+# ------------------------------------------------------------ cleanup regressions
+@pytest.mark.parametrize("text,expected", [
+    ("a hundred", [100]), ("one thousand", [1000]), ("one thousand two hundred", [1200]),
+    ("two hundred and fifty", [250]), ("one million", [1000000]),
+])
+def test_numbers_in_scales(text, expected):
+    from mmavie_runtime.policy import numbers_in
+    assert numbers_in(text) == expected
+
+
+def test_word_form_fact_value_is_checked_numerically():
+    e, s = gate_engine(), CallState()
+    e.on_caller_turn(s, "I'm seventy-two years old.")
+    assert e.record_caller_fact(s, "age_band", "seventy-two", "seventy-two").allowed
+    e2, s2 = gate_engine(), CallState()
+    e2.on_caller_turn(s2, "I'm seventy-nine years old.")
+    assert not e2.record_caller_fact(s2, "age_band", "seventy-two", "seventy-nine").allowed
+
+
+def test_consent_rejected_for_want_to_think_and_unrelated_quotes():
+    e, s = gate_engine(), CallState()
+    e.on_caller_turn(s, "I want to think about it first.")
+    assert not e.record_caller_fact(s, CONSENT_FACT, "yes", "I want to think about it").allowed
+    e.on_caller_turn(s, "Yes, my name is John.")
+    # The turn is affirmative but the quote is not a consent/connect phrase.
+    assert not e.record_caller_fact(s, CONSENT_FACT, "yes", "my name is John").allowed
+    e.on_caller_turn(s, "Yes, connect me please.")
+    assert e.record_caller_fact(s, CONSENT_FACT, "yes", "connect me").allowed

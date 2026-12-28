@@ -3,13 +3,13 @@ import json
 import sqlite3
 
 import pytest
-from starlette.websockets import WebSocketDisconnect
-
 from app.auth import Principal
 from app.config import Settings
-from app.main import create_app
-from app.jobs import JobStore
 from app.engines.base import aiter_blocking
+from app.jobs import JobStore
+from app.main import create_app
+from starlette.websockets import WebSocketDisconnect
+
 from tests.conftest import H
 
 
@@ -123,9 +123,8 @@ def test_ws_concurrency_slots_are_released_on_disconnect(tmp_path):
 
 def test_ws_handshake_failure_does_not_leak_concurrency_slot(tmp_path):
     """accept() failing after ws_acquire must return the slot (A-08)."""
-    from fastapi.testclient import TestClient
-
     from app.ws import _open
+    from fastapi.testclient import TestClient
 
     app = _limited_client(tmp_path, max_ws_per_key=1)
 
@@ -158,3 +157,43 @@ def test_ws_handshake_failure_does_not_leak_concurrency_slot(tmp_path):
 def test_ws_handshake_limit_must_be_positive():
     with pytest.raises(ValueError):
         Settings(api_keys="k:v", ws_handshake_per_min=0)
+
+
+def test_prod_guards_reject_fake_auth_disabled_and_weak_keys(tmp_path):
+    base = dict(environment="prod", data_dir=tmp_path)
+    with pytest.raises(RuntimeError):
+        Settings(**base, backend="fake", api_keys="k:" + "x" * 40).validate_for_start()
+    with pytest.raises(RuntimeError):
+        Settings(**base, backend="real", auth_disabled=True).validate_for_start()
+    with pytest.raises(RuntimeError, match="32 characters"):
+        Settings(**base, backend="real", api_keys="k:short").validate_for_start()
+    with pytest.raises(RuntimeError, match="32 characters"):
+        Settings(**base, backend="real", api_keys="k:dev-" + "x" * 40).validate_for_start()
+    with pytest.raises(RuntimeError, match="CORS"):
+        Settings(**base, backend="real", api_keys="k:" + "x" * 40, cors_origins="*").validate_for_start()
+    # A compliant prod config passes.
+    Settings(**base, backend="real", api_keys="k:" + "x" * 40).validate_for_start()
+    with pytest.raises(ValueError):
+        Settings(environment="production", api_keys="k:v")
+
+
+def test_prod_root_dashboard_requires_valid_key(tmp_path, monkeypatch):
+    """In prod the '/' HTML dashboard is behind a valid API key; JSON stays public."""
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+
+    # create_app() runs validate_for_start(), which refuses prod+fake; that guard
+    # is covered by test_prod_guards_* above — here we only exercise the dashboard gate.
+    monkeypatch.setattr(Settings, "validate_for_start", lambda self: None)
+
+    secret = "x" * 40
+    s = Settings(environment="prod", backend="fake", data_dir=tmp_path,
+                 api_keys=f"alice:{secret}", metrics_token="m" * 40)
+    with TestClient(create_app(s)) as c:
+        anon = c.get("/", headers={"Accept": "text/html"})
+        assert anon.status_code == 200 and "Self-Hosted Speech Service" not in anon.text
+        assert anon.json()["service"] == "speech-service"  # JSON status stays public
+        authed = c.get("/", headers={"Accept": "text/html", "Authorization": f"Bearer {secret}"})
+        assert authed.status_code == 200 and "Self-Hosted Speech Service" in authed.text
+        wrong = c.get("/", headers={"Accept": "text/html", "Authorization": "Bearer nope"})
+        assert "Self-Hosted Speech Service" not in wrong.text
