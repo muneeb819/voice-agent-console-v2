@@ -148,11 +148,28 @@ test("config: session TTL defaults to 12h and is capped at 7 days", () => {
   );
 });
 
-test("pgSslOptions: TLS for Supabase/pooler/sslmode URLs, none for local Postgres", () => {
-  assert.deepEqual(pgSslOptions("postgresql://u:p@db.abc.supabase.co:5432/postgres"), { rejectUnauthorized: true });
-  assert.deepEqual(pgSslOptions("postgresql://u:p@aws-0.pooler.supabase.com:6543/postgres"), { rejectUnauthorized: true });
-  assert.deepEqual(pgSslOptions("postgresql://u:p@db.internal:5432/db?sslmode=require"), { rejectUnauthorized: true });
-  assert.equal(pgSslOptions("postgresql://u:p@127.0.0.1:5432/mmavie"), undefined);
+test("pgSslOptions: Supabase chains to a private CA, so require = encrypt-without-verify", () => {
+  // Regression (live Vercel failure): rejectUnauthorized:true against a Supabase
+  // pooler fails with SELF_SIGNED_CERT_IN_CHAIN. sslmode=require (and bare
+  // Supabase hosts) must encrypt without identity verification; only explicit
+  // verify-ca/verify-full (or a configured CA bundle) turns verification on.
+  const savedCa = process.env.MMAVIE_DATABASE_SSL_CA;
+  delete process.env.MMAVIE_DATABASE_SSL_CA;
+  try {
+    assert.deepEqual(pgSslOptions("postgresql://u:p@db.abc.supabase.co:5432/postgres"), { rejectUnauthorized: false });
+    assert.deepEqual(pgSslOptions("postgresql://u:p@aws-0.pooler.supabase.com:6543/postgres?sslmode=require"), { rejectUnauthorized: false });
+    assert.deepEqual(pgSslOptions("postgresql://u:p@db.internal:5432/db?sslmode=require"), { rejectUnauthorized: false });
+    assert.deepEqual(pgSslOptions("postgresql://u:p@db.internal:5432/db?sslmode=verify-full"), { rejectUnauthorized: true });
+    assert.equal(pgSslOptions("postgresql://u:p@127.0.0.1:5432/mmavie"), undefined);
+    process.env.MMAVIE_DATABASE_SSL_CA = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
+    assert.deepEqual(pgSslOptions("postgresql://u:p@aws-0.pooler.supabase.com:6543/postgres?sslmode=require"), {
+      ca: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
+      rejectUnauthorized: true,
+    });
+  } finally {
+    if (savedCa === undefined) delete process.env.MMAVIE_DATABASE_SSL_CA;
+    else process.env.MMAVIE_DATABASE_SSL_CA = savedCa;
+  }
 });
 
 test("clientIp: forwarding headers ignored unless CONSOLE_TRUST_PROXY=true", () => {

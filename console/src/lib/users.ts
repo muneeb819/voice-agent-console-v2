@@ -20,14 +20,33 @@ function dummyHash(): Promise<string> {
   return dummyHashPromise;
 }
 
-/** Supabase (and most hosted Postgres) require TLS; a bare local Postgres does not.
- *  `pg` ignores sslmode in the connection string, so map it to client options. */
-export function pgSslOptions(databaseUrl: string): { rejectUnauthorized: boolean } | undefined {
+/**
+ * TLS options for the Console database connection. `pg` does not honour the
+ * libpq `sslmode` semantics in connection strings, so map them explicitly:
+ *   - sslmode=verify-ca / verify-full  -> verify server identity (needs a CA
+ *     bundle, see MMAVIE_DATABASE_SSL_CA; without one verification fails closed).
+ *   - sslmode=require, or a Supabase/pooler host -> encrypt WITHOUT identity
+ *     verification. Supabase pooler certificates chain to Supabase's private
+ *     CA, so `rejectUnauthorized: true` fails every connection with
+ *     SELF_SIGNED_CERT_IN_CHAIN (verified live against Vercel). For verified
+ *     TLS to Supabase, download the project CA (Supabase dashboard ->
+ *     Project Settings -> Database -> SSL configuration) and set
+ *     MMAVIE_DATABASE_SSL_CA to its PEM contents.
+ *   - anything else (local Postgres) -> no TLS.
+ */
+export function pgSslOptions(
+  databaseUrl: string,
+): { rejectUnauthorized: boolean; ca?: string } | undefined {
+  const verifyMode = /[?&]sslmode=(verify-ca|verify-full)/i.test(databaseUrl);
   const needsSsl =
-    /[?&]sslmode=(require|verify-ca|verify-full)/i.test(databaseUrl) ||
+    verifyMode ||
+    /[?&]sslmode=require/i.test(databaseUrl) ||
     /(^|@)[^/]*supabase\.(co|com)/i.test(databaseUrl) ||
     /(^|@)[^/]*pooler\.supabase\.com/i.test(databaseUrl);
-  return needsSsl ? { rejectUnauthorized: true } : undefined;
+  if (!needsSsl) return undefined;
+  const ca = (process.env.MMAVIE_DATABASE_SSL_CA || "").trim();
+  if (ca) return { ca, rejectUnauthorized: true };
+  return { rejectUnauthorized: verifyMode };
 }
 
 async function lookupPostgres(
@@ -38,8 +57,8 @@ async function lookupPostgres(
   const { default: pg } = await import("pg");
   const client = new pg.Client({
     connectionString: config.databaseUrl,
-    connectionTimeoutMillis: 2500,
-    query_timeout: 2500,
+    connectionTimeoutMillis: 5000,
+    query_timeout: 5000,
     ssl: pgSslOptions(config.databaseUrl),
   });
   try {
@@ -150,8 +169,8 @@ export async function recordLogin(config: ConsoleConfig, userId: string): Promis
   const { default: pg } = await import("pg");
   const client = new pg.Client({
     connectionString: config.databaseUrl,
-    connectionTimeoutMillis: 2500,
-    query_timeout: 2500,
+    connectionTimeoutMillis: 5000,
+    query_timeout: 5000,
     ssl: pgSslOptions(config.databaseUrl),
   });
   try {
