@@ -20,14 +20,56 @@ function dummyHash(): Promise<string> {
   return dummyHashPromise;
 }
 
-/** Supabase (and most hosted Postgres) require TLS; a bare local Postgres does not.
- *  `pg` ignores sslmode in the connection string, so map it to client options. */
-export function pgSslOptions(databaseUrl: string): { rejectUnauthorized: boolean } | undefined {
+/**
+ * TLS options for the Console database connection. `pg` does not honour the
+ * libpq `sslmode` semantics in connection strings, so map them explicitly:
+ *   - sslmode=verify-ca / verify-full  -> verify server identity (needs a CA
+ *     bundle, see MMAVIE_DATABASE_SSL_CA; without one verification fails closed).
+ *   - sslmode=require, or a Supabase/pooler host -> encrypt WITHOUT identity
+ *     verification. Supabase pooler certificates chain to Supabase's private
+ *     CA, so `rejectUnauthorized: true` fails every connection with
+ *     SELF_SIGNED_CERT_IN_CHAIN (verified live against Vercel). For verified
+ *     TLS to Supabase, download the project CA (Supabase dashboard ->
+ *     Project Settings -> Database -> SSL configuration) and set
+ *     MMAVIE_DATABASE_SSL_CA to its PEM contents.
+ *   - anything else (local Postgres) -> no TLS.
+ */
+export function pgSslOptions(
+  databaseUrl: string,
+): { rejectUnauthorized: boolean; ca?: string } | false | undefined {
+  if (/[?&]sslmode=disable/i.test(databaseUrl)) return false;
+  const verifyMode = /[?&]sslmode=(verify-ca|verify-full)/i.test(databaseUrl);
   const needsSsl =
-    /[?&]sslmode=(require|verify-ca|verify-full)/i.test(databaseUrl) ||
+    verifyMode ||
+    /[?&]sslmode=require/i.test(databaseUrl) ||
     /(^|@)[^/]*supabase\.(co|com)/i.test(databaseUrl) ||
     /(^|@)[^/]*pooler\.supabase\.com/i.test(databaseUrl);
-  return needsSsl ? { rejectUnauthorized: true } : undefined;
+  if (!needsSsl) return undefined;
+  const ca = (process.env.MMAVIE_DATABASE_SSL_CA || "").trim();
+  if (ca) return { ca, rejectUnauthorized: true };
+  return { rejectUnauthorized: verifyMode };
+}
+
+/**
+ * Connection string handed to `pg`, with `sslmode` (and the libpq-compat
+ * flag) removed. pg >= 8.13 (pg-connection-string) maps
+ * sslmode=require/prefer/verify-ca to an EMPTY ssl object that clobbers any
+ * explicit `ssl` config — and an empty object means "verify against system
+ * roots", which rejects Supabase's private-CA pooler certificates with
+ * SELF_SIGNED_CERT_IN_CHAIN. Proven live on Vercel: an explicit
+ * { rejectUnauthorized: false } was silently overridden by the string.
+ * TLS policy therefore lives ONLY in pgSslOptions(); the string passed to
+ * pg must not carry an sslmode for pg to misinterpret.
+ */
+export function pgConnectionString(databaseUrl: string): string {
+  try {
+    const u = new URL(databaseUrl);
+    u.searchParams.delete("sslmode");
+    u.searchParams.delete("uselibpqcompat");
+    return u.toString();
+  } catch {
+    return databaseUrl;
+  }
 }
 
 async function lookupPostgres(
@@ -37,9 +79,9 @@ async function lookupPostgres(
   if (!config.databaseUrl) return undefined;
   const { default: pg } = await import("pg");
   const client = new pg.Client({
-    connectionString: config.databaseUrl,
-    connectionTimeoutMillis: 2500,
-    query_timeout: 2500,
+    connectionString: pgConnectionString(config.databaseUrl),
+    connectionTimeoutMillis: 5000,
+    query_timeout: 5000,
     ssl: pgSslOptions(config.databaseUrl),
   });
   try {
@@ -149,9 +191,9 @@ export async function recordLogin(config: ConsoleConfig, userId: string): Promis
   if (!config.databaseUrl || userId.startsWith("dev-") || userId.startsWith("env:")) return;
   const { default: pg } = await import("pg");
   const client = new pg.Client({
-    connectionString: config.databaseUrl,
-    connectionTimeoutMillis: 2500,
-    query_timeout: 2500,
+    connectionString: pgConnectionString(config.databaseUrl),
+    connectionTimeoutMillis: 5000,
+    query_timeout: 5000,
     ssl: pgSslOptions(config.databaseUrl),
   });
   try {
