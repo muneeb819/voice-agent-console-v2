@@ -36,7 +36,8 @@ function dummyHash(): Promise<string> {
  */
 export function pgSslOptions(
   databaseUrl: string,
-): { rejectUnauthorized: boolean; ca?: string } | undefined {
+): { rejectUnauthorized: boolean; ca?: string } | false | undefined {
+  if (/[?&]sslmode=disable/i.test(databaseUrl)) return false;
   const verifyMode = /[?&]sslmode=(verify-ca|verify-full)/i.test(databaseUrl);
   const needsSsl =
     verifyMode ||
@@ -49,6 +50,28 @@ export function pgSslOptions(
   return { rejectUnauthorized: verifyMode };
 }
 
+/**
+ * Connection string handed to `pg`, with `sslmode` (and the libpq-compat
+ * flag) removed. pg >= 8.13 (pg-connection-string) maps
+ * sslmode=require/prefer/verify-ca to an EMPTY ssl object that clobbers any
+ * explicit `ssl` config — and an empty object means "verify against system
+ * roots", which rejects Supabase's private-CA pooler certificates with
+ * SELF_SIGNED_CERT_IN_CHAIN. Proven live on Vercel: an explicit
+ * { rejectUnauthorized: false } was silently overridden by the string.
+ * TLS policy therefore lives ONLY in pgSslOptions(); the string passed to
+ * pg must not carry an sslmode for pg to misinterpret.
+ */
+export function pgConnectionString(databaseUrl: string): string {
+  try {
+    const u = new URL(databaseUrl);
+    u.searchParams.delete("sslmode");
+    u.searchParams.delete("uselibpqcompat");
+    return u.toString();
+  } catch {
+    return databaseUrl;
+  }
+}
+
 async function lookupPostgres(
   config: ConsoleConfig,
   email: string,
@@ -56,7 +79,7 @@ async function lookupPostgres(
   if (!config.databaseUrl) return undefined;
   const { default: pg } = await import("pg");
   const client = new pg.Client({
-    connectionString: config.databaseUrl,
+    connectionString: pgConnectionString(config.databaseUrl),
     connectionTimeoutMillis: 5000,
     query_timeout: 5000,
     ssl: pgSslOptions(config.databaseUrl),
@@ -168,7 +191,7 @@ export async function recordLogin(config: ConsoleConfig, userId: string): Promis
   if (!config.databaseUrl || userId.startsWith("dev-") || userId.startsWith("env:")) return;
   const { default: pg } = await import("pg");
   const client = new pg.Client({
-    connectionString: config.databaseUrl,
+    connectionString: pgConnectionString(config.databaseUrl),
     connectionTimeoutMillis: 5000,
     query_timeout: 5000,
     ssl: pgSslOptions(config.databaseUrl),

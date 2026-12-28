@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getConfig } from "@/lib/config";
-import { pgSslOptions } from "@/lib/users";
+import { pgConnectionString, pgSslOptions } from "@/lib/users";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 async function probe(label: string, url: string) {
   const { default: pg } = await import("pg");
   const client = new pg.Client({
-    connectionString: url,
+    connectionString: pgConnectionString(url),
     connectionTimeoutMillis: 6000,
     query_timeout: 6000,
     ssl: pgSslOptions(url),

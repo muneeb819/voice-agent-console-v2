@@ -11,7 +11,7 @@ import { getModes, resolveModeTarget } from "../src/lib/modes";
 import { hashPassword, verifyPassword } from "../src/lib/password";
 import { checkLoginAllowed, clearLoginFailures, recordLoginFailure } from "../src/lib/rate-limit";
 import { signSession, verifySession } from "../src/lib/session";
-import { authenticate, pgSslOptions } from "../src/lib/users";
+import { authenticate, pgConnectionString, pgSslOptions } from "../src/lib/users";
 import { clientIp } from "../src/lib/auth-server";
 
 test("config: dev defaults allow local bootstrap login", () => {
@@ -161,6 +161,7 @@ test("pgSslOptions: Supabase chains to a private CA, so require = encrypt-withou
     assert.deepEqual(pgSslOptions("postgresql://u:p@db.internal:5432/db?sslmode=require"), { rejectUnauthorized: false });
     assert.deepEqual(pgSslOptions("postgresql://u:p@db.internal:5432/db?sslmode=verify-full"), { rejectUnauthorized: true });
     assert.equal(pgSslOptions("postgresql://u:p@127.0.0.1:5432/mmavie"), undefined);
+    assert.equal(pgSslOptions("postgresql://u:p@db.internal:5432/db?sslmode=disable"), false);
     process.env.MMAVIE_DATABASE_SSL_CA = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
     assert.deepEqual(pgSslOptions("postgresql://u:p@aws-0.pooler.supabase.com:6543/postgres?sslmode=require"), {
       ca: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
@@ -170,6 +171,26 @@ test("pgSslOptions: Supabase chains to a private CA, so require = encrypt-withou
     if (savedCa === undefined) delete process.env.MMAVIE_DATABASE_SSL_CA;
     else process.env.MMAVIE_DATABASE_SSL_CA = savedCa;
   }
+});
+
+test("pgConnectionString: sslmode stripped so pg cannot clobber explicit ssl config", () => {
+  // Regression (live Vercel failure): pg-connection-string maps sslmode=require to
+  // an empty ssl object that overrides our explicit ssl options, forcing
+  // verification against system roots -> SELF_SIGNED_CERT_IN_CHAIN on Supabase.
+  assert.equal(
+    pgConnectionString("postgresql://u:p@aws-0.pooler.supabase.com:6543/postgres?sslmode=require"),
+    "postgresql://u:p@aws-0.pooler.supabase.com:6543/postgres",
+  );
+  const kept = new URL(
+    pgConnectionString("postgresql://u:p@db.internal:5432/db?sslmode=verify-full&connect_timeout=5"),
+  );
+  assert.equal(kept.searchParams.get("sslmode"), null);
+  assert.equal(kept.searchParams.get("connect_timeout"), "5");
+  assert.equal(
+    pgConnectionString("postgresql://u:p@127.0.0.1:5432/mmavie"),
+    "postgresql://u:p@127.0.0.1:5432/mmavie",
+  );
+  assert.equal(pgConnectionString("not a url"), "not a url");
 });
 
 test("clientIp: forwarding headers ignored unless CONSOLE_TRUST_PROXY=true", () => {
