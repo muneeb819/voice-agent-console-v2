@@ -2,7 +2,7 @@
 PY ?= python3
 DB ?= postgresql://postgres@127.0.0.1:5432/mmavie
 
-.PHONY: install lint test test-speech console-install console-test console-dev up down smoke local local-stop migrate
+.PHONY: install lint test test-speech eval console-install console-test console-dev up down smoke local local-stop migrate
 
 install:            ## install shared kit + dev tools into the current environment
 	$(PY) -m pip install -e packages/mmavie-common "psycopg[binary,pool]==3.2.3" -r requirements-dev.txt
@@ -16,6 +16,9 @@ test:               ## unit + contract tests (set MMAVIE_TEST_DATABASE_URL for D
 
 test-speech:
 	cd services/speech && $(PY) -m pytest -q
+
+eval:               ## bot training/eval scenarios, offline (scripted bot); --live for real Claude
+	$(PY) scripts/eval_conversations.py
 
 console-install:
 	cd console && npm ci --no-audit --no-fund

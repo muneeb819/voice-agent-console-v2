@@ -240,7 +240,9 @@ def test_all_sentences_blocked_falls_back_to_safe_line():
         sid = start(c).json()["session_id"]
         body = c.post(f"/v1/sessions/{sid}/turns", headers=AUTH, json={"text": "hi"}).json()
         assert body["sentences"] == [SAFE_FALLBACK]
-        assert body["blocked_sentences"] == 1
+        # Two blocked attempts: the original reply + one policy self-correction retry
+        # (the scripted LLM repeats itself), then the safe fallback is spoken.
+        assert body["blocked_sentences"] == 2
 
 
 def test_on_request_disclosure_plays_verbatim_once():

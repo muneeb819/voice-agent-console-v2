@@ -48,6 +48,18 @@ services:
       MMAVIE_SERVICE_TOKENS: gateway:dev-gateway-to-llm
       MMAVIE_FAKE_TOKEN_DELAY_MS: "20"
 
+  # Real Claude LLM (profile-gated; needs a key):  ANTHROPIC_API_KEY=sk-... docker compose --profile claude up -d llm-claude
+  # then point the Gateway at config/gateway.routes.claude.json (LLM_CLAUDE_TOKEN must match the token below).
+  llm-Muse:
+    <<: *service
+    profiles: ["claude"]
+    build: { <<: *build, args: { SERVICE_DIR: services/llm-claude, MODULE: mmavie_llm_claude } }
+    environment:
+      MMAVIE_SERVICE_NAME: llm-Muse
+      MMAVIE_SERVICE_TOKENS: gateway:${LLM_CLAUDE_TOKEN:-dev-gateway-to-Muse}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      MMAVIE_ANTHROPIC_MODEL: ${LLM_MODEL:-claude-haiku-4-5}
+
   speech:
     build: { context: services/speech, target: dev }
     restart: unless-stopped

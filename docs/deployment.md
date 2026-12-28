@@ -38,7 +38,7 @@ the others are runbooks for when their phases land (see README status).
 2. Environment variables (Production): see `console/.env.example`. Minimum:
    - `MMAVIE_ENVIRONMENT=prod`
    - `CONSOLE_SESSION_SECRET` (≥32 chars, generated secret)
-   - `MMAVIE_DATABASE_URL` (Supabase session-pooler/direct URL with `sslmode=require`)
+   - `MMAVIE_DATABASE_URL` (Supabase **transaction pooler** `:6543` URL with `sslmode=require` — serverless functions must not hold session connections; use the session pooler/direct URL for Python services and the migrator)
    - `CONSOLE_TRUST_PROXY=true` (Vercel sets `x-forwarded-for`; without this
      the login rate-limiter treats everyone as one "direct" client)
    - `MMAVIE_GATEWAY_URL`, `MMAVIE_RUNTIME_URL`, `MMAVIE_AUDIO_URL`,
@@ -66,6 +66,21 @@ Non-negotiable prod settings (enforced in code, refused at startup otherwise):
   non-`dev-` tokens from Secrets Manager (see infra-handoff §5).
 - Speech: `SPEECH_ENVIRONMENT=prod`, `SPEECH_BACKEND=real`, real
   `SPEECH_API_KEYS`, no wildcard CORS, optional `SPEECH_METRICS_TOKEN`.
+- LLM: the `llm-claude` service (`services/llm-claude`) fronts the Anthropic
+  API behind the same OpenAI-compatible contract as `llm-fake`. Set
+  `ANTHROPIC_API_KEY` (or `MMAVIE_ANTHROPIC_API_KEY`) from Secrets Manager,
+  point the Gateway at `config/gateway.routes.claude.json`
+  (`LLM_CLAUDE_TOKEN` = its inbound secret), and pin agent versions to the
+  `claude-haiku-voice` alias (the legacy `qwen3-voice` alias routes to Claude
+  in that file too). Default model `claude-haiku-4-5` — cheapest/fastest
+  Claude tier, right for voice; `MMAVIE_ANTHROPIC_MODEL=claude-sonnet-4-5`
+  trades ~3x tokens cost for harder reasoning. Prompt caching is on (system
+  prompt + tools carry `ephemeral` cache_control; cache reads cost 10% of
+  input price) and the runtime prompt is ordered cache-stable-first, so most
+  turns of a call are cache reads. Spend is metered:
+  `mmavie_llm_claude_cost_usd_estimate_total` + token counters on `/metrics`.
+  Compose: `ANTHROPIC_API_KEY=... docker compose --profile claude up -d llm-claude`.
+  Local processes: `MMAVIE_LLM=claude ANTHROPIC_API_KEY=... scripts/run-local.sh start`.
 - Gateway route file with **private** upstream URLs only (validated at load;
   cloud-metadata/public addresses are rejected).
 - `/metrics` either token-protected (`MMAVIE_METRICS_TOKEN`) or reachable
@@ -74,7 +89,8 @@ Non-negotiable prod settings (enforced in code, refused at startup otherwise):
 ## Go-live checklist
 
 - [ ] `main` branch protection on; CI green (all four jobs)
-- [ ] Model licences verified by a person (`licence_verified: true` in the catalog)
+- [ ] Model licences verified by a person (`licence_verified: true` in the catalog; `python scripts/check_licences.py --strict` passes — see docs/licence-review.md)
+- [ ] Claude key provisioned in Secrets Manager; `make eval` offline green and one `--live` eval run recorded (docs/bot-training.md)
 - [ ] Phase 2 GPU runbook executed; bench results committed with run IDs
 - [ ] Secrets rotated (nothing from `compose.yaml` dev values anywhere)
 - [ ] DB migrations applied once; backup/restore rehearsed; first console admin created

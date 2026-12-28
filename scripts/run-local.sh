@@ -3,6 +3,7 @@
 # are unavailable. Needs Python 3.11+, the packages from `make install`, and a PostgreSQL
 # reachable at $MMAVIE_DATABASE_URL. Same ports and dev tokens as compose.yaml.
 #   scripts/run-local.sh start | stop
+# Real Claude LLM instead of llm-fake:  MMAVIE_LLM=claude ANTHROPIC_API_KEY=sk-... scripts/run-local.sh start
 set -euo pipefail
 cd "$(dirname "$0")/.."
 RUN="$PWD/.run"; mkdir -p "$RUN"
@@ -31,18 +32,31 @@ svc() { # name port pythonpath module [ENV=VAL ...]
 case "${1:-start}" in
   start)
     python db/migrate.py
-    svc llm-fake 8090 services/llm-fake mmavie_llm_fake.main:app_factory \
-      MMAVIE_SERVICE_NAME=llm-fake MMAVIE_SERVICE_TOKENS=gateway:dev-gateway-to-llm MMAVIE_FAKE_TOKEN_DELAY_MS=20
+    if [ "${MMAVIE_LLM:-fake}" = "claude" ]; then
+      : "${ANTHROPIC_API_KEY:?MMAVIE_LLM=claude requires ANTHROPIC_API_KEY in the environment}"
+      svc llm-Muse 8091 services/llm-claude mmavie_llm_claude.main:app_factory \
+        MMAVIE_SERVICE_NAME=llm-Muse MMAVIE_SERVICE_TOKENS=gateway:dev-gateway-to-Muse \
+        ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" MMAVIE_ANTHROPIC_MODEL="${LLM_MODEL:-claude-haiku-4-5}"
+      LLM_NAME=llm-Muse; LLM_PORT=8091
+      ROUTES_FILE=config/gateway.routes.local-claude.json
+      LLM_ENV="LLM_CLAUDE_TOKEN=dev-gateway-to-Muse"
+    else
+      svc llm-fake 8090 services/llm-fake mmavie_llm_fake.main:app_factory \
+        MMAVIE_SERVICE_NAME=llm-fake MMAVIE_SERVICE_TOKENS=gateway:dev-gateway-to-llm MMAVIE_FAKE_TOKEN_DELAY_MS=20
+      LLM_NAME=llm-fake; LLM_PORT=8090
+      ROUTES_FILE=config/gateway.routes.local.json
+      LLM_ENV="LLM_UPSTREAM_TOKEN=dev-gateway-to-llm"
+    fi
     (cd services/speech
      env SPEECH_BACKEND=fake SPEECH_DATA_DIR="$RUN/speech-data" SPEECH_API_KEYS=gateway:dev-gateway-to-speech \
        uvicorn --factory app.main:app_factory --host 127.0.0.1 --port 8001 >"$RUN/speech.log" 2>&1 &
      echo $! >"$RUN/speech.pid")
     wait_up speech http://127.0.0.1:8001/healthz
-    wait_up llm-fake http://127.0.0.1:8090/healthz
+    wait_up "$LLM_NAME" "http://127.0.0.1:$LLM_PORT/healthz"
     svc gateway 8080 services/gateway mmavie_gateway.main:app_factory MMAVIE_SERVICE_NAME=gateway \
       MMAVIE_SERVICE_TOKENS=console:dev-console-to-gateway,runtime:dev-runtime-to-gateway \
-      MMAVIE_GATEWAY_ROUTES_FILE=config/gateway.routes.local.json \
-      LLM_UPSTREAM_TOKEN=dev-gateway-to-llm SPEECH_UPSTREAM_TOKEN=dev-gateway-to-speech
+      MMAVIE_GATEWAY_ROUTES_FILE="$ROUTES_FILE" \
+      $LLM_ENV SPEECH_UPSTREAM_TOKEN=dev-gateway-to-speech
     svc agent-runtime 8081 services/agent-runtime mmavie_runtime.main:app_factory MMAVIE_SERVICE_NAME=agent-runtime \
       MMAVIE_SERVICE_TOKENS=console:dev-console-to-runtime,audio:dev-audio-to-runtime \
       MMAVIE_GATEWAY_URL=http://127.0.0.1:8080 MMAVIE_GATEWAY_TOKEN=dev-runtime-to-gateway

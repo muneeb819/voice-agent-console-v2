@@ -42,6 +42,7 @@ from mmavie_common.contracts.events import (
 from mmavie_common.contracts.policy import CampaignPolicy
 
 from .policy import CallState, PolicyEngine
+from .prompts import build_system_prompt
 
 log = logging.getLogger("mmavie.runtime.conversation")
 
@@ -290,19 +291,27 @@ class ConversationEngine:
         return tools
 
     def _system_message(self, session: Session) -> dict[str, str]:
-        facts = ", ".join(f"{k}={v['value']!r}" for k, v in session.state.facts.items()) or "none yet"
-        required = session.policy.transfer.required_caller_facts
-        guardrails = (
-            "\n\n[Runtime context — enforced in code, do not recite this block]\n"
-            f"- Campaign: {session.policy.campaign_id} v{session.policy.version}\n"
-            f"- Verified caller facts so far: {facts}\n"
-            f"- Facts required before transfer_to_live_agent: {required or 'none'}"
-            + (" plus transfer_consent (an explicit yes from the caller)"
-               if session.policy.transfer.require_caller_consent else "")
-            + "\n- Keep replies short (1-3 sentences). Use record_caller_fact with an exact caller quote "
-            "before claiming a caller answer. Never ask for SSN, card, bank, Medicare ID numbers or passwords."
-        )
-        return {"role": "system", "content": session.agent.persona_prompt + guardrails}
+        # Built by prompts.py: cache-stable prefix (rules/persona/campaign/examples),
+        # verified facts last so the prefix survives intact across turns.
+        return {"role": "system", "content": build_system_prompt(session.agent, session.policy, session.state.facts)}
+
+    def _filter_peek(self, session: Session, text: str) -> tuple[int, list[str]]:
+        """(allowed_count, block_reasons) for `text` WITHOUT emitting events.
+
+        The authoritative pass in _filter_sentences emits the PolicyDecision events;
+        this peek only decides whether to ask the model to rephrase before dead air.
+        Self-correction fires only when NOTHING would be spoken (allowed == 0):
+        a partially blocked reply keeps its allowed sentences with no extra round-trip.
+        """
+        allowed = 0
+        reasons: list[str] = []
+        for sentence in split_sentences(text):
+            verdict = session.engine.filter_output(sentence)
+            if verdict.allowed:
+                allowed += 1
+            else:
+                reasons.append(f"{verdict.rule}: {verdict.detail}")
+        return allowed, reasons
 
     def _window_messages(self, session: Session) -> list[dict[str, Any]]:
         # session.messages holds non-system turns only; the system prompt (with verified facts)
@@ -517,6 +526,7 @@ class ConversationEngine:
             spoken_parts: list[str] = []
             blocked_sigs: set[str] = set()
             repeated_block = False
+            correction_attempted = False
 
             for _round in range(MAX_TOOL_ROUNDS):
                 llm = await self._complete(session, tools)
@@ -537,6 +547,24 @@ class ConversationEngine:
                 if spoken_text:
                     spoken_parts.append(spoken_text)
                 if not llm.tool_calls:
+                    # Self-correction: if every sentence would be policy-blocked, the
+                    # caller would otherwise hear the generic SAFE_FALLBACK. Give the
+                    # model ONE chance to rephrase with the rule named (bounded: once
+                    # per turn, and still capped by MAX_TOOL_ROUNDS). Peeking here does
+                    # not emit events; the final filter pass remains authoritative.
+                    if spoken_text and not correction_attempted:
+                        allowed_peek, reasons = self._filter_peek(session, spoken_text)
+                        if allowed_peek == 0 and reasons:
+                            correction_attempted = True
+                            log.info("session %s turn %s: policy self-correction (%s)",
+                                     session.id, session.turn, "; ".join(reasons[:2]))
+                            session.messages.append({"role": "system", "content": (
+                                "CORRECTION: your last reply was blocked by policy and was not spoken. "
+                                f"Blocked because: {'; '.join(reasons[:3])}. "
+                                "Say the same thing differently, in one or two short sentences, "
+                                "without the blocked content."
+                            )})
+                            continue
                     break
                 needs_followup = False
                 for tc in llm.tool_calls:

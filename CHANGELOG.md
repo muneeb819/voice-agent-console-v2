@@ -9,6 +9,18 @@
 - Optional metrics protection: `MMAVIE_METRICS_TOKEN` (all mmavie-common services) and `SPEECH_METRICS_TOKEN`.
 - Per-campaign live-call cap enforced in the conversation loop (`CampaignPolicy.max_concurrent_calls`, telephony transports only).
 
+### Reconstruction sprint — Claude brain, bot training, go-live (2026-12-28)
+
+#### Added
+- **`services/llm-claude`**: real LLM backend. OpenAI-compatible `/v1/chat/completions` (streaming + tools) over the Anthropic Messages API; default `claude-haiku-4-5` (cheapest/fastest Claude tier for voice), `MMAVIE_ANTHROPIC_MODEL` override. Prompt caching on by default (ephemeral `cache_control` on system + tools; reads at 10% input price), output-token cap, temperature default 0.4, one retry on 429/529/5xx, token + estimated-cost metrics (`mmavie_llm_claude_*`), `x-llm-cost-usd` header. Prod-like startup refuses a missing API key. Wired into `config/gateway.routes.claude.json` + `local-claude` variant (legacy `qwen3-voice` alias routes to Claude), compose `--profile claude`, `run-local.sh` (`MMAVIE_LLM=claude`), `.env.example`.
+- **Bot intelligence (`prompts.py`)**: system prompt rebuilt cache-stable-first (core rules → persona → campaign → few-shot exemplars → verified facts last) so provider prefix caching hits on turns 2+. **Policy self-correction**: when every sentence of a reply would be blocked, the model gets one bounded retry naming the violated rule instead of dead air + generic fallback.
+- **Bot training/eval**: `config/training/scenarios.jsonl` (12 scenarios: consent gates, fabricated quotes, hallucinated prices, DNC, disclosures, wrong-number, callbacks, sensitive-data refusal…) + `scripts/eval_conversations.py` (offline scripted-bot mode in CI/`make eval`; `--live` mode measures the real Claude bot through the Gateway). `docs/bot-training.md` documents the training loop and maturity metrics.
+- **Licence gate**: `scripts/check_licences.py` in CI (bogus verifications fail; unverified models warn) + `docs/licence-review.md` checklist. GitHub Actions pinned by commit SHA.
+- Supabase project provisioned for this app with migrations 0001+0002 applied (incl. `schema_migrations` bookkeeping with file checksums) and the first Console owner created; Console deployable to Vercel (transaction-pooler guidance in deployment.md).
+
+#### Fixed
+- Speech `decode_file` streams ffmpeg output with a hard byte cap and aborts over-limit input instead of buffering the entire decode in RAM before the duration check.
+
 ### Fixed
 - **Policy consent false positives**: transfer consent now requires the quoted words themselves to be an explicit yes/connect request in an un-negated turn ("I want to think about it" no longer validates). `numbers_in` handles hundred/thousand/million/bare "hundred"; word-form fact values ("seventy-two") are checked numerically.
 - **Gateway**: atomic slot reservation (no more check-then-block race), no private `Semaphore._value` reads, route-file errors reported as config errors, settings bounds validated.
@@ -23,7 +35,7 @@
 - `run-local.sh` polls health endpoints instead of fixed sleeps; CI `images-and-smoke` now also requires the speech job; dev tools bounded via `requirements-dev.txt`; speech import/order autofixes applied (`ruff --select I,UP`).
 
 ### Tests
-- New: migration discovery rules, policy consent/number regressions, gateway slot atomicity, routing metadata rejection, metrics-token/body-limit/duplicate-token kit tests, speech prod guards, clone worker, audio CIDR validation, console TTL/TLS/proxy-trust tests. Suites: 133 Python + 6 DB-gated skips, 37 speech, 11 console.
+- New: migration discovery rules, policy consent/number regressions, gateway slot atomicity, routing metadata rejection, metrics-token/body-limit/duplicate-token kit tests, speech prod guards, clone worker, audio CIDR validation, console TTL/TLS/proxy-trust tests. Suites: 141 Python (incl. 7 llm-claude tests + the 12-scenario training eval) + 6 DB-gated skips, 37 speech, 11 console.
 
 ## 0.4.0 — Dual-mode Console entry + Phase 4 (part 2) conversation loop (2026-12-05)
 

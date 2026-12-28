@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import shutil
 import subprocess
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -48,13 +49,37 @@ def decode_file(path: Path, max_seconds: int, rate: int = 16000) -> np.ndarray:
             "-vn", "-ac", "1", "-ar", str(rate),
             "-t", str(max_seconds + 1), "-f", "f32le", "pipe:1",
         ]
+        # Stream the decoded PCM and abort past the cap instead of buffering
+        # the whole decode in RAM first (a hostile/huge upload must not be
+        # able to allocate unbounded memory before the duration check runs).
+        byte_cap = (max_seconds + 1) * rate * 4
+        deadline = time.monotonic() + 900
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)  # noqa: S603
+        chunks: list[bytes] = []
+        total = 0
         try:
-            proc = subprocess.run(cmd, capture_output=True, timeout=900)
-        except subprocess.TimeoutExpired as exc:
-            raise AudioError("Audio decoding timed out") from exc
-        if proc.returncode != 0 or not proc.stdout:
-            raise AudioError("Could not decode audio: " + proc.stderr.decode(errors="replace")[:200])
-        audio = np.frombuffer(proc.stdout, dtype=np.float32).copy()
+            assert proc.stdout is not None
+            while True:
+                if time.monotonic() > deadline:
+                    proc.kill()
+                    raise AudioError("Audio decoding timed out")
+                chunk = proc.stdout.read(1 << 20)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > byte_cap:
+                    proc.kill()
+                    raise AudioError(f"Audio longer than the {max_seconds}s limit")
+                chunks.append(chunk)
+            proc.wait(timeout=10)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=10)
+        if proc.returncode != 0 or total == 0:
+            err = proc.stderr.read().decode(errors="replace")[:200] if proc.stderr else ""
+            raise AudioError("Could not decode audio: " + err)
+        audio = np.frombuffer(b"".join(chunks), dtype=np.float32).copy()
         if len(audio) / rate > max_seconds:
             raise AudioError(f"Audio longer than the {max_seconds}s limit")
         return audio
