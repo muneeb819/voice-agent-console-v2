@@ -3,10 +3,9 @@ import io
 import numpy as np
 import pytest
 import soundfile as sf
-from fastapi.testclient import TestClient
-
 from app.config import Settings
 from app.main import create_app
+from fastapi.testclient import TestClient
 
 KEY = "test-secret"
 H = {"Authorization": f"Bearer {KEY}"}

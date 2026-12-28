@@ -120,11 +120,19 @@ export function loadConfig(env: EnvMap = process.env): ConsoleConfig {
     throw new ConfigError("CONSOLE_V1_URL must be an http(s) URL or an absolute path");
   }
 
+  // Sessions are stateless JWTs (no server-side revocation), so the TTL is
+  // the revocation window for a stolen token or a role change. Default is
+  // 12h; CONSOLE_SESSION_TTL_SECONDS may shorten it, capped at 7 days.
+  const rawTtl = Number(env.CONSOLE_SESSION_TTL_SECONDS || "");
+  const sessionTtlSeconds = Number.isFinite(rawTtl) && rawTtl > 0
+    ? Math.min(Math.floor(rawTtl), 7 * 24 * 60 * 60)
+    : 12 * 60 * 60;
+
   return {
     environment,
     isProductionLike,
     sessionSecret,
-    sessionTtlSeconds: 7 * 24 * 60 * 60,
+    sessionTtlSeconds,
     databaseUrl,
     envUsers,
     devEmail,
@@ -150,6 +158,7 @@ export function getConfig(): ConsoleConfig {
   const key = JSON.stringify([
     process.env.MMAVIE_ENVIRONMENT,
     process.env.CONSOLE_SESSION_SECRET,
+    process.env.CONSOLE_SESSION_TTL_SECONDS,
     process.env.MMAVIE_DATABASE_URL,
     process.env.CONSOLE_USERS_JSON,
     process.env.CONSOLE_V1_URL,

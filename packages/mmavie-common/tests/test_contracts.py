@@ -61,3 +61,12 @@ def test_routes_accept_internal_upstreams(url):
 def test_routes_reject_external_upstreams(url):
     with pytest.raises(ValidationError):
         RouteTable(routes=[{"alias": "a", "kind": "llm", "upstream_model": "m", "upstreams": [{"url": url}]}])
+
+
+@pytest.mark.parametrize("url", [
+    "http://169.254.169.254/latest/meta-data", "http://metadata.google.internal",
+    "http://evil.local", "http://0.0.0.0:8000", "http://user:pass@llm:8000",
+])
+def test_routes_reject_metadata_and_tricky_upstreams(url):
+    with pytest.raises(ValidationError):
+        RouteTable(routes=[{"alias": "a", "kind": "llm", "upstream_model": "m", "upstreams": [{"url": url}]}])

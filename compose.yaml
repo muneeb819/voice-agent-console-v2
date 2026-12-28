@@ -33,7 +33,7 @@ services:
 
   migrate:
     <<: *service
-    build: { <<: *build, args: { SERVICE_DIR: services/model-registry, MODULE: mmavie_registry, EXTRA_PIP: "psycopg[binary]==3.2.3" } }
+    build: { <<: *build, args: { SERVICE_DIR: services/model-registry, MODULE: mmavie_registry, EXTRA_PIP: "psycopg[binary,pool]==3.2.3" } }
     restart: "no"
     command: ["python", "db/migrate.py"]
     environment:
@@ -72,7 +72,7 @@ services:
 
   agent-runtime:
     <<: *service
-    build: { <<: *build, args: { SERVICE_DIR: services/agent-runtime, MODULE: mmavie_runtime, EXTRA_PIP: "psycopg[binary]==3.2.3" } }
+    build: { <<: *build, args: { SERVICE_DIR: services/agent-runtime, MODULE: mmavie_runtime, EXTRA_PIP: "psycopg[binary,pool]==3.2.3" } }
     environment:
       MMAVIE_SERVICE_NAME: agent-runtime
       MMAVIE_SERVICE_TOKENS: console:dev-console-to-runtime,audio:dev-audio-to-runtime
@@ -95,7 +95,7 @@ services:
 
   model-registry:
     <<: *service
-    build: { <<: *build, args: { SERVICE_DIR: services/model-registry, MODULE: mmavie_registry, EXTRA_PIP: "psycopg[binary]==3.2.3" } }
+    build: { <<: *build, args: { SERVICE_DIR: services/model-registry, MODULE: mmavie_registry, EXTRA_PIP: "psycopg[binary,pool]==3.2.3" } }
     environment:
       MMAVIE_SERVICE_NAME: model-registry
       MMAVIE_SERVICE_TOKENS: console:dev-console-to-registry

@@ -9,7 +9,9 @@ plus a request-id header, JSON logs and a request latency histogram.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -80,7 +82,19 @@ def create_service_app(
 
     @app.middleware("http")
     async def _request_context(request: Request, call_next):
-        rid = request.headers.get("x-request-id") or uuid.uuid4().hex
+        # Reject absurd bodies early (header-based; chunked bodies are bounded
+        # by the handlers' own pydantic limits). Speech uploads bypass this
+        # factory entirely (see services/speech).
+        if settings.max_request_bytes:
+            try:
+                declared = int(request.headers.get("content-length") or 0)
+            except ValueError:
+                declared = 0
+            if declared > settings.max_request_bytes:
+                return JSONResponse({"detail": "request body too large"}, status_code=413)
+        incoming = request.headers.get("x-request-id", "")
+        # Never reflect arbitrary caller bytes into logs/headers verbatim.
+        rid = incoming if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", incoming) else uuid.uuid4().hex
         token = request_id_var.set(rid)
         start = time.perf_counter()
         status = 500
@@ -88,6 +102,9 @@ def create_service_app(
             response = await call_next(request)
             status = response.status_code
             response.headers["x-request-id"] = rid
+            response.headers.setdefault("x-content-type-options", "nosniff")
+            response.headers.setdefault("x-frame-options", "DENY")
+            response.headers.setdefault("referrer-policy", "strict-origin-when-cross-origin")
             return response
         finally:
             route = request.scope.get("route")
@@ -118,7 +135,14 @@ def create_service_app(
                             status_code=200 if ready else 503)
 
     @app.get("/metrics", include_in_schema=False)
-    async def metrics():
+    async def metrics(request: Request):
+        # Open by default for the private-network scraper; when MMAVIE_METRICS_TOKEN
+        # is set, require it (Prometheus bearer_token auth). /healthz+/readyz stay
+        # open: orchestrators probe them without credentials.
+        if settings.metrics_token:
+            presented = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+            if not hmac.compare_digest(presented.encode(), settings.metrics_token.encode()):
+                return JSONResponse({"detail": "invalid or missing metrics token"}, status_code=401)
         return Response(generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
 
     return app

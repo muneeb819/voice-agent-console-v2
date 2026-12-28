@@ -36,7 +36,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
-        run: pip install -e packages/mmavie-common "psycopg[binary]==3.2.3" pytest anyio ruff numpy huggingface_hub
+        run: pip install -e packages/mmavie-common "psycopg[binary,pool]==3.2.3" -r requirements-dev.txt
       - name: Lint
         run: ruff check .
       - name: Tests (contracts, services, real Postgres migrations)
@@ -80,7 +80,7 @@ jobs:
     name: Build images, run stack, smoke test
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    needs: [lint-and-test, console]
+    needs: [lint-and-test, speech-service, console]
     steps:
       - uses: actions/checkout@v4
       - name: Build and start the dev stack

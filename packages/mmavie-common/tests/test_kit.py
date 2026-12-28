@@ -72,3 +72,37 @@ def test_bearer_and_api_key_auth():
         assert c.get("/secure", headers={"Authorization": "Bearer wrong"}).status_code == 401
         assert c.get("/secure", headers={"Authorization": "Bearer dev-secret"}).json() == {"caller": "console"}
         assert c.get("/secure", headers={"X-API-Key": "dev-secret"}).status_code == 200
+
+
+def test_duplicate_secret_for_two_callers_is_refused():
+    with pytest.raises(ConfigError):
+        make(service_tokens="a:same-secret,b:same-secret").validate_for_start()
+
+
+def test_metrics_token_enforced_when_set():
+    s = make(metrics_token="m" * 40)
+    app = create_service_app(s, title="t")
+    with TestClient(app) as c:
+        assert c.get("/metrics").status_code == 401
+        assert c.get("/metrics", headers={"Authorization": "Bearer " + "m" * 40}).status_code == 200
+        # security headers are present on normal responses too
+        r = c.get("/healthz")
+        assert r.headers["x-content-type-options"] == "nosniff"
+        assert r.headers["x-frame-options"] == "DENY"
+
+
+def test_oversized_body_rejected_before_handler():
+    s = make(max_request_bytes=10)
+    async def check(_app):
+        return CheckResult(True)
+
+    app = create_service_app(s, title="t", readiness={"d": check})
+    auth = make_auth_dependency(s)
+
+    @app.post("/echo")
+    async def echo(_: str = Depends(auth)):
+        return {"ok": True}
+
+    with TestClient(app) as c:
+        r = c.post("/echo", headers={"Authorization": "Bearer dev-secret"}, content=b"x" * 100)
+        assert r.status_code == 413

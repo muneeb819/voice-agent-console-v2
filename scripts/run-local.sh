@@ -10,6 +10,18 @@ RUN="$PWD/.run"; mkdir -p "$RUN"
 export MMAVIE_DATABASE_URL MMAVIE_ENVIRONMENT=dev
 PP="packages/mmavie-common/src"
 
+wait_up() { # name url — poll /healthz instead of fixed sleeps (startup races)
+  local name=$1 url=$2 try
+  for try in $(seq 1 30); do
+    if python -c "import urllib.request,sys; urllib.request.urlopen(sys.argv[1], timeout=2)" "$url" >/dev/null 2>&1; then
+      echo "up: $name"; return 0
+    fi
+    sleep 1
+  done
+  echo "WARNING: $name did not become healthy at $url (see $RUN logs)" >&2
+  return 0
+}
+
 svc() { # name port pythonpath module [ENV=VAL ...]
   local name=$1 port=$2 path=$3 module=$4; shift 4
   env PYTHONPATH="$PP:$path" "$@" uvicorn --factory "$module" --host 127.0.0.1 --port "$port" \
@@ -25,7 +37,8 @@ case "${1:-start}" in
      env SPEECH_BACKEND=fake SPEECH_DATA_DIR="$RUN/speech-data" SPEECH_API_KEYS=gateway:dev-gateway-to-speech \
        uvicorn --factory app.main:app_factory --host 127.0.0.1 --port 8001 >"$RUN/speech.log" 2>&1 &
      echo $! >"$RUN/speech.pid")
-    sleep 2
+    wait_up speech http://127.0.0.1:8001/healthz
+    wait_up llm-fake http://127.0.0.1:8090/healthz
     svc gateway 8080 services/gateway mmavie_gateway.main:app_factory MMAVIE_SERVICE_NAME=gateway \
       MMAVIE_SERVICE_TOKENS=console:dev-console-to-gateway,runtime:dev-runtime-to-gateway \
       MMAVIE_GATEWAY_ROUTES_FILE=config/gateway.routes.local.json \
@@ -37,7 +50,11 @@ case "${1:-start}" in
       MMAVIE_SERVICE_TOKENS=console:dev-console-to-audio
     svc model-registry 8083 services/model-registry mmavie_registry.main:app_factory MMAVIE_SERVICE_NAME=model-registry \
       MMAVIE_SERVICE_TOKENS=console:dev-console-to-registry
-    sleep 3; echo "started; logs in $RUN/"
+    wait_up gateway http://127.0.0.1:8080/healthz
+    wait_up agent-runtime http://127.0.0.1:8081/healthz
+    wait_up audio-engine http://127.0.0.1:8082/healthz
+    wait_up model-registry http://127.0.0.1:8083/healthz
+    echo "started; logs in $RUN/"
     ;;
   stop)
     for f in "$RUN"/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null || true; rm -f "$f"; done

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+
 import numpy as np
 
 SR = 16000

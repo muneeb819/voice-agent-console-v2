@@ -40,9 +40,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title="Self-hosted Speech Service",
         version=__version__,
         lifespan=lifespan,
-        docs_url="/docs" if s.auth_disabled else None,
+        docs_url="/docs" if s.environment in ("dev", "test") else None,
         redoc_url=None,
-        openapi_url="/openapi.json" if s.auth_disabled else None,
+        openapi_url="/openapi.json" if s.environment in ("dev", "test") else None,
     )
     if s.cors_origins:
         app.add_middleware(
@@ -78,6 +78,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 },
             )
         response.headers["X-Request-ID"] = rid
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         return response
 
     @app.exception_handler(AudioError)

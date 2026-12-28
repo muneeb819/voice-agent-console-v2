@@ -456,3 +456,20 @@ def test_new_fact_unlocks_previously_blocked_transfer_with_same_args():
                       json={"text": "I am 65 and yes please transfer me."}).json()
         assert body["action"] == "transfer" and body["status"] == "ended"
         assert rounds == [], "all four tool rounds should have executed without early repeat-block"
+
+
+def test_per_campaign_live_cap_counts_only_telephony_sessions():
+    rt, gw, _ = stack()
+    with TestClient(gw), TestClient(rt) as c:
+        live_policy = {**POLICY, "campaign_id": "cap_camp", "max_concurrent_calls": 1}
+        # Browser simulator sessions are exempt from the dialer cap.
+        assert start(c, policy=live_policy, transport="browser").status_code == 201
+        assert start(c, policy=live_policy, transport="browser").status_code == 201
+        first = start(c, policy=live_policy, transport="sip", enforce_calling_window=False)
+        assert first.status_code == 201, first.text
+        second = start(c, policy={**live_policy, "version": 2}, transport="sip", enforce_calling_window=False)
+        assert second.status_code == 503 and "max_concurrent_calls" in second.text
+        # A different campaign is unaffected.
+        other = start(c, policy={**live_policy, "campaign_id": "other_camp"}, transport="sip",
+                      agent={**AGENT, "agent_id": "other_agent"}, enforce_calling_window=False)
+        assert other.status_code == 201, other.text

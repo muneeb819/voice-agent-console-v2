@@ -64,6 +64,8 @@ async def _relay(client: WebSocket, upstream) -> tuple[int, str]:
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await t
     for t in done:
+        if t.cancelled():
+            continue  # .exception() on a cancelled task would raise CancelledError here
         exc = t.exception()
         if exc and not isinstance(exc, (WebSocketDisconnect, websockets.ConnectionClosed)):
             log.warning("relay ended with %s", type(exc).__name__)
@@ -83,38 +85,40 @@ def register_speech_routes(app: FastAPI, *, settings, states: dict, failovers, f
             await ws.close(code=CLOSE_UNKNOWN_ALIAS, reason=f"unknown {kind} model alias")
             return
 
-        for us in state.candidates():
-            if us.sem.locked():
-                continue
-            await us.sem.acquire()
-            try:
-                upstream = await ws_connect(
-                    _ws_base(us.up.url) + path,
-                    additional_headers={**us.headers(), "x-mmavie-caller": caller},
-                    open_timeout=settings.gateway_connect_timeout_s,
-                    max_size=2**20,
-                    ping_interval=20,
-                    close_timeout=2,
-                )
-            except (OSError, TimeoutError, websockets.WebSocketException) as exc:
-                us.sem.release()
-                us.healthy, us.detail = False, f"{type(exc).__name__} on stream open"
-                failovers.labels(alias).inc()
-                continue
-            try:
-                await ws.accept()
-                code, reason = await _relay(ws, upstream)
-                with contextlib.suppress(Exception):
-                    await ws.close(code=code, reason=reason)
-            finally:
-                # The handler may be cancelled while closing (caller hung up); the slot must
-                # be released whatever happens, or the replica slowly appears permanently full.
+        # Healthy replicas first; unhealthy ones only if none is healthy
+        # (a connect attempt is the ground truth when probes are stale).
+        for include_unhealthy in (False, True):
+            for us in state.candidates(include_unhealthy=include_unhealthy):
+                if not await us.try_acquire():
+                    continue
                 try:
+                    upstream = await ws_connect(
+                        _ws_base(us.up.url) + path,
+                        additional_headers={**us.headers(), "x-mmavie-caller": caller},
+                        open_timeout=settings.gateway_connect_timeout_s,
+                        max_size=2**20,
+                        ping_interval=20,
+                        close_timeout=2,
+                    )
+                except (OSError, TimeoutError, websockets.WebSocketException) as exc:
+                    us.release_acquired()
+                    us.healthy, us.detail = False, f"{type(exc).__name__} on stream open"
+                    failovers.labels(alias).inc()
+                    continue
+                try:
+                    await ws.accept()
+                    code, reason = await _relay(ws, upstream)
                     with contextlib.suppress(Exception):
-                        await upstream.close()
+                        await ws.close(code=code, reason=reason)
                 finally:
-                    us.sem.release()
-            return
+                    # The handler may be cancelled while closing (caller hung up); the slot must
+                    # be released whatever happens, or the replica slowly appears permanently full.
+                    try:
+                        with contextlib.suppress(Exception):
+                            await upstream.close()
+                    finally:
+                        us.release_acquired()
+                return
 
         await ws.close(code=CLOSE_TRY_AGAIN, reason=f"no upstream available for '{alias}'")
 

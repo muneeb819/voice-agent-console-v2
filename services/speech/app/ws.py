@@ -6,10 +6,10 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import aclosing
 import json
 import logging
 import time
+from contextlib import aclosing
 
 import numpy as np
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -198,7 +198,7 @@ async def stream_stt(ws: WebSocket):
                         await ws.send_json({"type": "partial", "text": res["text"]})
                 except Busy:
                     pass
-    except (WebSocketDisconnect, asyncio.TimeoutError):
+    except (TimeoutError, WebSocketDisconnect):
         pass
     except (ValueError, KeyError, TypeError, json.JSONDecodeError, AudioError) as exc:
         try:
@@ -343,7 +343,7 @@ async def stream_tts(ws: WebSocket):
                 await ws.send_json({"type": "cancelled"})
             elif t == "close":
                 break
-    except (WebSocketDisconnect, asyncio.TimeoutError):
+    except (TimeoutError, WebSocketDisconnect):
         pass
     except (json.JSONDecodeError, AttributeError, TypeError):
         try:

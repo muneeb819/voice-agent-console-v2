@@ -1,12 +1,12 @@
 import json
 import sys
-import types
 import time
+import types
 
 import numpy as np
 import pytest
 
-from tests.conftest import H, KEY, wav_bytes
+from tests.conftest import KEY, H, wav_bytes
 
 
 def test_health_and_ready(client):
@@ -66,8 +66,16 @@ def test_speech_formats(client):
     assert r.status_code == 200 and len(r.content) == 8000 * 0.4  # 2 sentences x 0.2s @ 8 kHz, 1 byte/sample
     r = client.post("/v1/audio/speech", json={**base, "response_format": "pcm", "sample_rate": 16000}, headers=H)
     assert len(r.content) == 16000 * 0.4 * 2
-    r = client.post("/v1/audio/speech", json={**base, "response_format": "mp3"}, headers=H)
-    assert r.status_code == 200 and len(r.content) > 100
+    from app.audio import _ffmpeg_bin
+
+    if _ffmpeg_bin() is None:
+        # mp3/opus need an ffmpeg binary (system or imageio-ffmpeg); without
+        # one the service must fail cleanly with 400, not pretend to encode.
+        r = client.post("/v1/audio/speech", json={**base, "response_format": "mp3"}, headers=H)
+        assert r.status_code == 400
+    else:
+        r = client.post("/v1/audio/speech", json={**base, "response_format": "mp3"}, headers=H)
+        assert r.status_code == 200 and len(r.content) > 100
     assert client.post("/v1/audio/speech", json={**base, "voice": "zz_nobody"}, headers=H).status_code == 400
     assert client.post("/v1/audio/speech", json={**base, "sample_rate": 12345}, headers=H).status_code == 400
     assert client.post("/v1/audio/speech", json={"input": ""}, headers=H).status_code == 422

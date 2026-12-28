@@ -266,6 +266,11 @@ class ConversationEngine:
             await self._record("on_events", session, new_events)
 
     def _tools_for(self, agent: AgentVersion) -> list[dict[str, Any]]:
+        # Built-in tools are always offered (with DEFAULT_TOOL_SCHEMAS) even
+        # when the agent version does not declare them: PolicyEngine — not
+        # the tool list — is the security boundary for transfer/disposition/
+        # fact recording. A declared FunctionSpec only overrides the
+        # description/parameters presented to the model.
         declared = {f.name: f for f in agent.functions}
         tools: list[dict[str, Any]] = []
         for name in sorted(BUILTIN_FUNCTIONS):
@@ -366,6 +371,21 @@ class ConversationEngine:
         active = sum(1 for s in self._sessions.values() if not s.state.ended)
         if active >= self._max_active:
             raise CapacityExceeded("maximum active sessions reached on this runtime")
+
+        # Per-campaign live-call cap (CampaignPolicy.max_concurrent_calls).
+        # Browser/synthetic simulator sessions are not dialer calls, so the
+        # cap counts only active telephony sessions of the same campaign.
+        if req.transport in ("sip", "audiosocket"):
+            campaign_live = sum(
+                1 for s in self._sessions.values()
+                if not s.state.ended and s.transport in ("sip", "audiosocket")
+                and s.policy.campaign_id == req.policy.campaign_id
+            )
+            if campaign_live >= req.policy.max_concurrent_calls:
+                raise CapacityExceeded(
+                    f"campaign '{req.policy.campaign_id}' already has {campaign_live} active live calls "
+                    f"(max_concurrent_calls={req.policy.max_concurrent_calls})"
+                )
 
         if req.transport in ("sip", "audiosocket") and req.agent.status != "published":
             raise SpecConflict("live telephony calls require a published agent version (drafts are browser-only)")

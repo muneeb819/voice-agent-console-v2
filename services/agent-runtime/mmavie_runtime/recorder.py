@@ -110,7 +110,11 @@ class PostgresRecorder:
                 parent_payload={"id": session.policy.campaign_id, "workspace_id": session.workspace_id,
                                 "name": session.policy.campaign_id},
                 version=session.policy.version, json_col="policy", spec=policy_spec,
-                extra_cols={"status": "published"},
+                # CampaignPolicy carries no lifecycle status of its own; only
+                # live telephony sessions imply an approved/published policy.
+                # Simulator (browser/synthetic) specs are recorded as drafts
+                # rather than silently becoming the published version.
+                extra_cols={"status": "published" if session.transport in ("sip", "audiosocket") else "draft"},
             )
             await conn.execute(
                 "INSERT INTO sessions (id, campaign_id, agent_id, agent_version, policy_version, transport, started_at) "

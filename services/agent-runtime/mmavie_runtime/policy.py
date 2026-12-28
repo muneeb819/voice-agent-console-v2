@@ -75,15 +75,29 @@ def _norm(text: str) -> str:
 _ONES = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen "
                                     "fourteen fifteen sixteen seventeen eighteen nineteen".split())}
 _TENS = {w: 10 * (i + 2) for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split())}
-_AFFIRM = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "alright", "absolutely", "definitely", "please",
-           "interested", "fine", "correct", "right"}
-_AFFIRM_PHRASES = ("go ahead", "of course", "sounds good", "id like", "i would like", "i want", "connect me",
+_AFFIRM = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "alright", "absolutely", "definitely",
+           "interested", "fine", "correct"}
+_AFFIRM_PHRASES = ("go ahead", "of course", "sounds good", "id like", "connect me",
                    "transfer me", "put me through")
 _NEGATE = {"no", "not", "dont", "never", "nope", "nah", "cant", "wont", "stop", "later", "wait", "isnt", "arent"}
 
+# Transfer consent is stricter than a generic "yes": the *quoted* words must
+# themselves be an explicit affirmative or a request to be connected.
+# ("I want to think about it" / "I'd like more information" must never count.)
+_CONSENT_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "alright", "absolutely", "definitely"}
+_CONSENT_PHRASES = ("go ahead", "connect me", "transfer me", "put me through", "sounds good")
+
+_SCALES = {"hundred": 100, "thousand": 1_000, "million": 1_000_000}
+_NUMBER_WORDS = set(_ONES) | set(_TENS) | set(_SCALES)
+
 
 def numbers_in(text: str) -> list[int]:
-    """Integers in normalised text, from digits or English number words (0-999)."""
+    """Integers in normalised text, from digits or English number words.
+
+    Handles "seventy two" (72), "one hundred and five" (105), "a hundred"
+    (100), "one thousand two hundred" (1200). "thirteen and nine" stays two
+    separate numbers ([13, 9]) because "and" only joins after a scale word.
+    """
     out: list[int] = []
     words = _norm(text).split()
     i = 0
@@ -91,23 +105,37 @@ def numbers_in(text: str) -> list[int]:
         w = words[i]
         if w.isdigit():
             out.append(int(w))
-        elif w in _ONES or w in _TENS:
-            n = 0
-            if w in _ONES and i + 1 < len(words) and words[i + 1] == "hundred":
-                n, i = _ONES[w] * 100, i + 2
-                if i < len(words) and words[i] == "and":
-                    i += 1
-                w = words[i] if i < len(words) else ""
-            if w in _TENS:
-                n += _TENS[w]
-                if i + 1 < len(words) and words[i + 1] in _ONES and _ONES[words[i + 1]] < 10:
-                    n, i = n + _ONES[words[i + 1]], i + 1
-            elif w in _ONES:
-                n += _ONES[w]
+            i += 1
+            continue
+        if w not in _NUMBER_WORDS:
+            i += 1
+            continue
+        total = current = 0
+        consumed = False
+        last_was_scale = False
+        while i < len(words):
+            w = words[i]
+            if w in _ONES:
+                current += _ONES[w]
+                consumed, last_was_scale, i = True, False, i + 1
+            elif w in _TENS:
+                current += _TENS[w]
+                consumed, last_was_scale, i = True, False, i + 1
+            elif w in _SCALES:
+                if current == 0:
+                    current = 1
+                if w == "hundred":
+                    current *= 100
+                else:
+                    total += current * _SCALES[w]
+                    current = 0
+                consumed, last_was_scale, i = True, True, i + 1
+            elif w == "and" and last_was_scale and i + 1 < len(words) and words[i + 1] in _NUMBER_WORDS:
+                i += 1  # "one hundred AND five" — joiner, not a new number
             else:
-                i -= 1
-            out.append(n)
-        i += 1
+                break
+        if consumed:
+            out.append(total + current)
     return out
 
 
@@ -119,6 +147,15 @@ def _is_affirmative(text: str) -> bool:
 
 def _is_negative(text: str) -> bool:
     return bool(set(_norm(text).split()) & _NEGATE)
+
+
+def _consent_supported(quote: str, turn: str) -> bool:
+    """Transfer consent: the quote itself must be an explicit yes / connect
+    request, and the turn it came from must not be negated ("No, don't
+    connect me" quotes "connect me" verbatim but is a refusal)."""
+    q = _norm(quote)
+    explicit = bool(set(q.split()) & _CONSENT_WORDS or any(p in q for p in _CONSENT_PHRASES))
+    return explicit and not _is_negative(turn) and _is_affirmative(turn)
 
 
 _STOPWORDS = {"a", "an", "the", "and", "or", "of", "to", "i", "im", "my", "is", "am", "have", "has", "with", "only"}
@@ -137,7 +174,11 @@ def value_supported(value: str, turn: str) -> tuple[bool, str]:
     if v in ("no", "false", "n"):
         return (_is_negative(turn) and not _is_affirmative(turn), "caller turn is not a clear no")
     said = numbers_in(turn)
-    bounds = [int(x) for x in re.findall(r"\d+", value)]
+    tokens = v.split()
+    numeric_value = bool(tokens) and all(
+        t.isdigit() or t in _NUMBER_WORDS or t in ("and", "to") for t in tokens
+    )
+    bounds = numbers_in(value) if numeric_value else []
     if bounds:
         lo, hi = (bounds[0], bounds[0]) if len(bounds) == 1 else (min(bounds[:2]), max(bounds[:2]))
         ok = any(lo <= n <= hi for n in said)
@@ -213,7 +254,8 @@ class PolicyEngine:
     # ------------------------------------------------------------ tools
     def record_caller_fact(self, state: CallState, name: str, value: str, quote: str) -> Verdict:
         """Accept a fact only if `quote` is words the caller said on this call AND the value is
-        what that turn says (value_supported). Consent needs an affirmative, un-negated turn."""
+        what that turn says (value_supported). Consent additionally needs the quoted words
+        themselves to be an explicit yes / connect request in an un-negated turn."""
         q = _norm(quote)
         if len(q.split()) < 1:
             return Verdict(False, "block", "caller-fact", f"fact '{name}' has no supporting quote")
@@ -221,8 +263,11 @@ class PolicyEngine:
         for turn_no, said in enumerate(state.caller_turns):
             if f" {q} " in f" {_norm(said)} ":
                 # The quote is real; now the value must be what that turn actually says.
-                check = "yes" if name == CONSENT_FACT else value
-                ok, why = value_supported(check, said)
+                if name == CONSENT_FACT:
+                    ok = _consent_supported(quote, said) and _norm(value) in ("yes", "true", "y")
+                    why = "caller turn does not contain an explicit, un-negated consent quote"
+                else:
+                    ok, why = value_supported(value, said)
                 if ok:
                     state.facts[name] = {"value": value, "quote": quote, "turn": turn_no}
                     return Verdict(True, "allow", "caller-fact", f"{name}={value!r} supported by caller turn {turn_no}")

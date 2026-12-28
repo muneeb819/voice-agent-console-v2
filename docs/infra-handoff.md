@@ -65,9 +65,9 @@ Images are built from this repo (`docker/service.Dockerfile`, `services/speech/D
 | Speech Engine | GPU | `services/speech` target `api` | 8100 | yes (`--gpus all`) |
 | LLM Engine | GPU | `vllm/vllm-openai` pinned tag, see §6 | 8200 | yes |
 | Gateway | CPU | `SERVICE_DIR=services/gateway MODULE=mmavie_gateway` | 8000 | no |
-| Agent Runtime | CPU | `services/agent-runtime`, `mmavie_runtime`, `EXTRA_PIP="psycopg[binary]==3.2.3"` (1 worker, sticky calls) | 8001 | no |
+| Agent Runtime | CPU | `services/agent-runtime`, `mmavie_runtime`, `EXTRA_PIP="psycopg[binary,pool]==3.2.3"` (1 worker, sticky calls) | 8001 | no |
 | Audio Engine | CPU | `services/audio-engine`, `mmavie_audio` (+ UDP 5062, 20000–20999; TCP 9092 from Phase 7) | 8002 | no |
-| Model Registry | CPU | `services/model-registry`, `mmavie_registry`, `EXTRA_PIP="psycopg[binary]==3.2.3"` | 8003 | no |
+| Model Registry | CPU | `services/model-registry`, `mmavie_registry`, `EXTRA_PIP="psycopg[binary,pool]==3.2.3"` | 8003 | no |
 | Console (dual-mode) | CPU | `console/Dockerfile` (`node server.js`, standalone) | 3000 (ALB target) | no |
 | Migrations | CPU (one-shot) | registry image, command `python db/migrate.py` | — | no |
 
@@ -107,7 +107,7 @@ Common to every MMA-VIE service: `MMAVIE_ENVIRONMENT` (`dev` | `staging` | `prod
 | Audio Engine | `MMAVIE_SIP_PORT` (5062), `MMAVIE_AUDIOSOCKET_PORT` (9092), `MMAVIE_RTP_PORT_MIN`/`MAX` (20000/20999), `MMAVIE_PBX_ALLOWED_CIDRS` (ViciBox /32), `MMAVIE_MAX_CALLS` (25) |
 | Model Registry | `MMAVIE_DATABASE_URL` |
 | Console | `CONSOLE_SESSION_SECRET`, `MMAVIE_DATABASE_URL`, `MMAVIE_GATEWAY_URL`/`_TOKEN`, `MMAVIE_RUNTIME_URL`/`_TOKEN`, `MMAVIE_AUDIO_URL`/`_TOKEN`, `MMAVIE_REGISTRY_URL`/`_TOKEN`, `MMAVIE_SPEECH_URL`, `CONSOLE_V1_URL` (set when V1 handoff details arrive; see `console/.env.example`) |
-| Speech Engine | `SPEECH_BACKEND=real`, `SPEECH_API_KEYS`, `SPEECH_STT_MODEL=large-v3-turbo`, `SPEECH_STT_DEVICE=cuda`, `SPEECH_TTS_DEVICE=cuda`, `SPEECH_DATA_DIR=/data` (see `services/speech/.env.example`) |
+| Speech Engine | `SPEECH_ENVIRONMENT=prod`, `SPEECH_BACKEND=real`, `SPEECH_API_KEYS`, `SPEECH_STT_MODEL=large-v3-turbo`, `SPEECH_STT_DEVICE=cuda`, `SPEECH_TTS_DEVICE=cuda`, `SPEECH_DATA_DIR=/data` (see `services/speech/.env.example`) |
 | vLLM | Model and flags are set in Phase 3. Starting point: `--model <registry-pinned model> --revision <hash> --api-key <secret> --enable-auto-tool-choice --tool-call-parser <per model> --gpu-memory-utilization 0.85 --max-model-len 16384 --port 8000` |
 
 Gateway route file for the dev environment (replace IPs with your private addresses):

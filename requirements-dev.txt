@@ -1,0 +1,10 @@
+# Root development/test tools (Makefile `make install`, CI). Versions are
+# bounded below (not exact-pinned) so Dependabot can propose bumps via PRs
+# instead of CI silently drifting to whatever is newest that day.
+pytest>=8,<10
+anyio>=4,<5
+ruff>=0.11,<1
+numpy>=1.26,<3
+soundfile>=0.13,<1
+soxr>=0.5,<2
+huggingface_hub>=0.27,<1

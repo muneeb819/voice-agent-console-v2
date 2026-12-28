@@ -1,7 +1,7 @@
 """CPU test doubles so the whole service can be exercised without a GPU. Never use in production."""
 from __future__ import annotations
 
-from typing import Iterator
+from collections.abc import Iterator
 
 import numpy as np
 

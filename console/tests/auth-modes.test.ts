@@ -11,7 +11,8 @@ import { getModes, resolveModeTarget } from "../src/lib/modes";
 import { hashPassword, verifyPassword } from "../src/lib/password";
 import { checkLoginAllowed, clearLoginFailures, recordLoginFailure } from "../src/lib/rate-limit";
 import { signSession, verifySession } from "../src/lib/session";
-import { authenticate } from "../src/lib/users";
+import { authenticate, pgSslOptions } from "../src/lib/users";
+import { clientIp } from "../src/lib/auth-server";
 
 test("config: dev defaults allow local bootstrap login", () => {
   const cfg = loadConfig({ MMAVIE_ENVIRONMENT: "dev" });
@@ -133,4 +134,37 @@ test("rate-limit: blocks after repeated failures and resets on success", () => {
   assert.equal(checkLoginAllowed(key), false);
   clearLoginFailures(key);
   assert.equal(checkLoginAllowed(key), true);
+});
+
+test("config: session TTL defaults to 12h and is capped at 7 days", () => {
+  assert.equal(loadConfig({ MMAVIE_ENVIRONMENT: "dev" }).sessionTtlSeconds, 12 * 60 * 60);
+  assert.equal(
+    loadConfig({ MMAVIE_ENVIRONMENT: "dev", CONSOLE_SESSION_TTL_SECONDS: "3600" }).sessionTtlSeconds,
+    3600,
+  );
+  assert.equal(
+    loadConfig({ MMAVIE_ENVIRONMENT: "dev", CONSOLE_SESSION_TTL_SECONDS: "99999999" }).sessionTtlSeconds,
+    7 * 24 * 60 * 60,
+  );
+});
+
+test("pgSslOptions: TLS for Supabase/pooler/sslmode URLs, none for local Postgres", () => {
+  assert.deepEqual(pgSslOptions("postgresql://u:p@db.abc.supabase.co:5432/postgres"), { rejectUnauthorized: true });
+  assert.deepEqual(pgSslOptions("postgresql://u:p@aws-0.pooler.supabase.com:6543/postgres"), { rejectUnauthorized: true });
+  assert.deepEqual(pgSslOptions("postgresql://u:p@db.internal:5432/db?sslmode=require"), { rejectUnauthorized: true });
+  assert.equal(pgSslOptions("postgresql://u:p@127.0.0.1:5432/mmavie"), undefined);
+});
+
+test("clientIp: forwarding headers ignored unless CONSOLE_TRUST_PROXY=true", () => {
+  const req = new Request("http://localhost/login", {
+    headers: { "x-forwarded-for": "1.2.3.4, 10.0.0.1" },
+  });
+  delete process.env.CONSOLE_TRUST_PROXY;
+  assert.equal(clientIp(req), "direct");
+  process.env.CONSOLE_TRUST_PROXY = "true";
+  try {
+    assert.equal(clientIp(req), "1.2.3.4");
+  } finally {
+    delete process.env.CONSOLE_TRUST_PROXY;
+  }
 });

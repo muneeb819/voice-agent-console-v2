@@ -52,7 +52,11 @@ MMAVIE_DATABASE_URL=postgresql://... python3 scripts/create_console_user.py \
   --email admin@example.com --name "Admin" --role owner --modes v1,v2
 ```
 
-All local service ports bind to `127.0.0.1`; only the Console is meant to sit behind the ALB. Tokens beginning with `dev-` are for local use only; every service and the Console refuse them in staging and prod.
+All local service ports bind to `127.0.0.1`; only the Console is meant to sit behind the ALB. Tokens beginning with `dev-` are for local use only; every service and the Console refuse them in staging and prod (the Speech Engine included, when `SPEECH_ENVIRONMENT=staging|prod`).
+
+## Deployment (live)
+
+See **[docs/deployment.md](docs/deployment.md)** for the target topology — Console on Vercel (or its Docker image), Python services + GPU speech/LLM in a private VPC, PostgreSQL on RDS or Supabase — plus the go-live checklist. Nothing in `compose.yaml` is a production configuration (dev tokens, fake engines).
 
 ## Rules this codebase follows
 
@@ -70,5 +74,7 @@ All local service ports bind to `127.0.0.1`; only the Console is meant to sit be
 - [AWS infrastructure handoff spec](docs/infra-handoff.md)
 - [Phase 1 milestone report](docs/phases/phase-1.md) and [Phase 4 progress report](docs/phases/phase-4.md)
 - [Console guide](console/README.md)
+- [Deployment guide](docs/deployment.md)
 - [Phase 2 GPU runbook](docs/runbooks/phase-2-speech-gpu.md) and [benchmark guide](bench/README.md)
+- [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md)
 - [Changelog](CHANGELOG.md)

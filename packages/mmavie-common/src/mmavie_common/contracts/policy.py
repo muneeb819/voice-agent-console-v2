@@ -1,7 +1,8 @@
 """Campaign policy: rules the Agent Runtime ENFORCES in code on every turn and tool call.
 
 These are not prompt text. The runtime evaluates them independently of what the LLM says
-(implementation lands in Phase 4). Prompt guidance may repeat them; enforcement never
+(`mmavie_runtime.policy.PolicyEngine`, wired through the conversation loop in
+`mmavie_runtime.conversation`). Prompt guidance may repeat them; enforcement never
 depends on it.
 """
 from __future__ import annotations
@@ -53,6 +54,14 @@ class OutputRule(BaseModel):
             re.compile(p, re.IGNORECASE)
         except re.error as exc:
             raise ValueError(f"invalid regex: {exc}") from exc
+        # Reject the classic catastrophic-backtracking shapes: an outer
+        # quantifier over a group that itself ends in a quantifier, e.g.
+        # "(a+)+$", "(.*)*x". Python's re has no match timeout, and this
+        # pattern runs on every bot sentence, so one bad campaign rule would
+        # hang the runtime. This is a heuristic guard, not a proof — authors
+        # must still keep patterns simple (see ADR 0005).
+        if re.search(r"\([^()]*[+*][^()]*\)\s*(?:[+*]|\{\d)", p) or re.search(r"[+*]{2,}|\*\+|\+\*", p):
+            raise ValueError("regex has nested/adjacent quantifiers that can backtrack catastrophically; simplify it")
         return p
 
 

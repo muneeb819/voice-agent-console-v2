@@ -14,7 +14,16 @@ export function checkLoginAllowed(key: string, now = Date.now()): boolean {
 }
 
 export function recordLoginFailure(key: string, now = Date.now()): void {
-  if (buckets.size > 10_000) buckets.clear();
+  // Evict oldest entries instead of clearing everything: clear() would let
+  // an attacker wipe all failure counters by flooding distinct keys.
+  // NOTE: this limiter is per-process memory. On multi-instance/serverless
+  // deployments (Vercel) it is best-effort only — put a shared store
+  // (Redis/Upstash) in front when that topology goes live.
+  while (buckets.size > 10_000) {
+    const oldest = buckets.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    buckets.delete(oldest);
+  }
   const b = buckets.get(key);
   if (!b || now - b.windowStart >= WINDOW_MS) {
     buckets.set(key, { failures: 1, windowStart: now });

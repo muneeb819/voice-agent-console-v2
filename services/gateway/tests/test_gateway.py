@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx
@@ -112,3 +113,36 @@ async def test_load_shedding_when_upstream_full():
             assert r.status_code == 503 and r.headers["retry-after"] == "1"
         finally:
             us.sem.release()
+
+
+@pytest.mark.anyio
+async def test_slot_reservation_is_atomic_under_concurrency():
+    from mmavie_common.contracts.routing import Upstream
+    from mmavie_gateway.main import UpstreamState
+
+    us = UpstreamState(Upstream(url="http://llm-a:8000", max_concurrency=1))
+    results = await asyncio.gather(*(us.try_acquire() for _ in range(10)))
+    assert results.count(True) == 1 and us.in_flight == 1
+    us.release_acquired()
+    assert us.in_flight == 0
+    assert await us.try_acquire() is True
+    us.release_acquired()
+    us.release_acquired()  # double release must not raise or go negative
+    assert us.in_flight == 0
+
+
+def test_candidates_excludes_unhealthy_unless_requested():
+    from mmavie_gateway.main import RouteState
+
+    routes = RouteTable(routes=[{
+        "alias": "m", "kind": "llm", "upstream_model": "fake-llm",
+        "upstreams": [{"url": "http://a:8000"}, {"url": "http://b:8000"}],
+    }])
+    rs = RouteState(routes.routes[0])
+    rs.upstreams[0].healthy = True
+    rs.upstreams[1].healthy = False
+    assert [u.up.url for u in rs.candidates()] == ["http://a:8000"]
+    assert [u.up.url for u in rs.candidates(include_unhealthy=True)] == ["http://a:8000"]  # healthy exist: unhealthy stay out
+    rs.upstreams[0].healthy = False  # none healthy: the caller may still try (stale probe)
+    assert rs.candidates() == []
+    assert len(rs.candidates(include_unhealthy=True)) == 2

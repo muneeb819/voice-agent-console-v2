@@ -20,6 +20,16 @@ function dummyHash(): Promise<string> {
   return dummyHashPromise;
 }
 
+/** Supabase (and most hosted Postgres) require TLS; a bare local Postgres does not.
+ *  `pg` ignores sslmode in the connection string, so map it to client options. */
+export function pgSslOptions(databaseUrl: string): { rejectUnauthorized: boolean } | undefined {
+  const needsSsl =
+    /[?&]sslmode=(require|verify-ca|verify-full)/i.test(databaseUrl) ||
+    /(^|@)[^/]*supabase\.(co|com)/i.test(databaseUrl) ||
+    /(^|@)[^/]*pooler\.supabase\.com/i.test(databaseUrl);
+  return needsSsl ? { rejectUnauthorized: true } : undefined;
+}
+
 async function lookupPostgres(
   config: ConsoleConfig,
   email: string,
@@ -30,6 +40,7 @@ async function lookupPostgres(
     connectionString: config.databaseUrl,
     connectionTimeoutMillis: 2500,
     query_timeout: 2500,
+    ssl: pgSslOptions(config.databaseUrl),
   });
   try {
     await client.connect();
@@ -141,6 +152,7 @@ export async function recordLogin(config: ConsoleConfig, userId: string): Promis
     connectionString: config.databaseUrl,
     connectionTimeoutMillis: 2500,
     query_timeout: 2500,
+    ssl: pgSslOptions(config.databaseUrl),
   });
   try {
     await client.connect();

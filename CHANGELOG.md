@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased — full cleanup, hardening and live-deployment prep (2026-12-28)
+
+### Added
+- Merged the dual-mode Console + conversation-loop branch (`arena/053a…`, previously unmerged) onto the current branch: `console/`, `conversation.py`, `recorder.py`, migration `0002_console_users.sql`.
+- Deployment guide (`docs/deployment.md`): Console on Vercel (`console/vercel.json`) or Docker, Python/GPU services in a VPC, Postgres on RDS/Supabase (pooler + `sslmode=require` guidance); root `.env.example`, `LICENSE` (proprietary), `SECURITY.md`, `CONTRIBUTING.md`, `CODEOWNERS`, Dependabot config, PR template.
+- Model Registry: psycopg connection pooling (`MMAVIE_DB_POOL_MIN/MAX`, degrades to per-request connections without the `[pool]` extra) and `PATCH /v1/models/{id}/status` for the licence-review outcome (candidate → approved/retired), audited.
+- Optional metrics protection: `MMAVIE_METRICS_TOKEN` (all mmavie-common services) and `SPEECH_METRICS_TOKEN`.
+- Per-campaign live-call cap enforced in the conversation loop (`CampaignPolicy.max_concurrent_calls`, telephony transports only).
+
+### Fixed
+- **Policy consent false positives**: transfer consent now requires the quoted words themselves to be an explicit yes/connect request in an un-negated turn ("I want to think about it" no longer validates). `numbers_in` handles hundred/thousand/million/bare "hundred"; word-form fact values ("seventy-two") are checked numerically.
+- **Gateway**: atomic slot reservation (no more check-then-block race), no private `Semaphore._value` reads, route-file errors reported as config errors, settings bounds validated.
+- **Routing SSRF**: cloud metadata addresses/names (169.254.169.254, `metadata.google.internal`), link-local/multicast/reserved IPs, `.local` mDNS names and URLs with userinfo are rejected.
+- **OutputRule validation**: catastrophic-backtracking regex shapes are rejected at save time.
+- **Gateway candidate selection**: requests only try healthy replicas first; unhealthy ones are a single desperation pass when no healthy replica exists (no more connect-timeout-per-request stalls). **Speech root dashboard**: the HTML status page requires a valid API key in staging/prod (JSON status stays public for probes); rate-limiter buckets are evicted when idle so they cannot grow unboundedly.
+- **Speech Engine prod guards** (parity with mmavie-common): staging/prod refuse fake backend, disabled auth, dev/short (<32-char) keys, wildcard CORS and weak metrics tokens — `SPEECH_ENVIRONMENT` added. Upload writes no longer block the event loop; job gate no longer touches semaphore internals; mp3 encode has a timeout; voice audit appends are locked; clone worker gained tests.
+- **Console**: `CONSOLE_TRUST_PROXY` gates `x-forwarded-for` trust (login rate-limit bypass), limiter evicts oldest instead of clearing all counters, session TTL defaults to 12 h (`CONSOLE_SESSION_TTL_SECONDS`, max 7 d), TLS enabled for Supabase/pooler/`sslmode=require` Postgres URLs.
+- **Recorder**: simulator inline policies are recorded as `draft`, not `published`.
+- **Audio Engine**: `MMAVIE_PBX_ALLOWED_CIDRS` values are validated (and `/0` refused) at startup.
+- **Shared kit**: duplicate-secret assignment across callers is refused, token maps are cached, oversized bodies get 413, request ids are sanitised, security headers are set on every response.
+- `run-local.sh` polls health endpoints instead of fixed sleeps; CI `images-and-smoke` now also requires the speech job; dev tools bounded via `requirements-dev.txt`; speech import/order autofixes applied (`ruff --select I,UP`).
+
+### Tests
+- New: migration discovery rules, policy consent/number regressions, gateway slot atomicity, routing metadata rejection, metrics-token/body-limit/duplicate-token kit tests, speech prod guards, clone worker, audio CIDR validation, console TTL/TLS/proxy-trust tests. Suites: 133 Python + 6 DB-gated skips, 37 speech, 11 console.
+
 ## 0.4.0 — Dual-mode Console entry + Phase 4 (part 2) conversation loop (2026-12-05)
 
 ### Added

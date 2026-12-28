@@ -59,3 +59,16 @@ def test_migrations_are_idempotent():
     out = subprocess.run([sys.executable, str(ROOT / "db" / "migrate.py"), "--status"], check=True, env=env,
                          capture_output=True, text=True).stdout
     assert "applied  0001_init.sql" in out and "pending" not in out
+
+
+@needs_db
+def test_status_transition_and_missing_model(client):
+    m = {"kind": "tts", "name": "hexgrad/Kokoro-82M", "revision": "stat-" + os.urandom(4).hex(),
+         "licence": "Apache-2.0", "source_url": "https://huggingface.co/hexgrad/Kokoro-82M"}
+    r = client.post("/v1/models", headers=AUTH, json=m)
+    assert r.status_code == 201
+    mid = r.json()["id"]
+    r = client.patch(f"/v1/models/{mid}/status", headers=AUTH, json={"status": "approved"})
+    assert r.status_code == 200 and r.json()["status"] == "approved"
+    assert client.patch(f"/v1/models/{mid}/status", headers=AUTH, json={"status": "bogus"}).status_code == 422
+    assert client.patch("/v1/models/999999999/status", headers=AUTH, json={"status": "approved"}).status_code == 404

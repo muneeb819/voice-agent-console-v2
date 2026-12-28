@@ -47,6 +47,19 @@ class FunctionSpec(BaseModel):
     parameters: dict[str, Any] = Field(default_factory=lambda: {"type": "object", "properties": {}})
     builtin: bool = False
 
+    @field_validator("parameters")
+    @classmethod
+    def _valid_object_schema(cls, p: dict[str, Any]) -> dict[str, Any]:
+        # The LLM providers reject malformed function schemas at call time;
+        # fail here, at publish/validate time, instead.
+        if not isinstance(p, dict):
+            raise ValueError("parameters must be a JSON-schema object")
+        if "type" in p and p["type"] != "object":
+            raise ValueError("parameters.type must be 'object'")
+        if "properties" in p and not isinstance(p["properties"], dict):
+            raise ValueError("parameters.properties must be an object")
+        return p
+
 
 BUILTIN_FUNCTIONS = {"transfer_to_live_agent", "set_disposition", "add_to_dnc", "end_call", "record_caller_fact"}
 
