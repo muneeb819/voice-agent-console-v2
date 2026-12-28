@@ -1,7 +1,7 @@
 # Shared image for the CPU services (gateway, agent-runtime, audio-engine, model-registry, llm-fake).
 # Build from the repo root:
 #   docker build -f docker/service.Dockerfile --build-arg SERVICE_DIR=services/gateway --build-arg MODULE=mmavie_gateway .
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 RUN useradd -m -u 10001 app
